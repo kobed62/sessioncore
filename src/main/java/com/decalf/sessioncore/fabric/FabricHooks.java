@@ -5,7 +5,11 @@ import com.decalf.sessioncore.configuration.ConfigLoadException;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.minecraft.server.MinecraftServer;
+
+import java.util.UUID;
 
 public final class FabricHooks {
 	private ServerRuntime runtime;
@@ -18,6 +22,13 @@ public final class FabricHooks {
 		ServerLifecycleEvents.SERVER_STARTED.register(hooks::startServer);
 		ServerLifecycleEvents.SERVER_STOPPING.register(hooks::stopServer);
 		ServerTickEvents.END_SERVER_TICK.register(hooks::tickServer);
+		ServerPlayConnectionEvents.JOIN.register((handler, sender, server) ->
+				hooks.updatePlayerPresence(server, handler.getPlayer().getUUID(), true));
+		ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
+				hooks.updatePlayerPresence(server, handler.getPlayer().getUUID(), false));
+		ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, newPlayer, alive) -> {
+			hooks.refreshPlayerHud(newPlayer.level().getServer(), newPlayer);
+		});
 		CommandRegistrationCallback.EVENT.register((dispatcher, buildContext, selection) ->
 				new ProducerCommands(() -> hooks.runtime).register(dispatcher));
 	}
@@ -57,5 +68,23 @@ public final class FabricHooks {
 
 	private void tickServer(MinecraftServer server) {
 		if (runtime != null && runtime.owns(server)) runtime.tick();
+	}
+
+	private void updatePlayerPresence(MinecraftServer server, UUID playerId, boolean online) {
+		Runnable update = () -> {
+			if (runtime == null || !runtime.owns(server)) return;
+			if (online) runtime.playerJoined(playerId);
+			else runtime.playerDisconnected(playerId);
+		};
+		if (server.isSameThread()) update.run();
+		else server.execute(update);
+	}
+
+	private void refreshPlayerHud(MinecraftServer server, net.minecraft.server.level.ServerPlayer player) {
+		Runnable refresh = () -> {
+			if (runtime != null && runtime.owns(server)) runtime.playerRespawned(player);
+		};
+		if (server.isSameThread()) refresh.run();
+		else server.execute(refresh);
 	}
 }

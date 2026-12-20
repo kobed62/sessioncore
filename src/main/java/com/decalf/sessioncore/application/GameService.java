@@ -4,6 +4,9 @@ import com.decalf.sessioncore.domain.DecisionContext;
 import com.decalf.sessioncore.domain.GameAction;
 import com.decalf.sessioncore.domain.GameEngine;
 import com.decalf.sessioncore.domain.GameState;
+import com.decalf.sessioncore.domain.Duo;
+import com.decalf.sessioncore.domain.LifeTier;
+import com.decalf.sessioncore.domain.LifeTierRules;
 import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.Transition;
 
@@ -80,13 +83,13 @@ public final class GameService {
 		return Optional.ofNullable(lastCriticalAction);
 	}
 
-	/** Apply a noncritical immutable snapshot without advancing the critical revision. */
+	/** Replace the current dirty snapshot without changing its visible revision. */
 	public void updateDirty(GameState dirtyState) {
 		assertServerThread();
 		ensureHealthy();
 		Objects.requireNonNull(dirtyState, "dirtyState");
-		if (dirtyState.revision() != committedState.revision()) {
-			throw new IllegalArgumentException("Dirty state must retain the committed revision");
+		if (dirtyState.revision() != visibleState.revision()) {
+			throw new IllegalArgumentException("Dirty state must retain the visible revision");
 		}
 		visibleState = dirtyState;
 	}
@@ -101,19 +104,34 @@ public final class GameService {
 		GameState before = visibleState;
 		Transition transition = engine.apply(before, action, context);
 		if (!transition.requiresCommit()) {
+			if (transition.outcome() == Transition.Outcome.ACCEPTED) {
+				long nextRevision;
+				try {
+					nextRevision = Math.incrementExact(before.revision());
+				} catch (ArithmeticException overflow) {
+					return new ActionResult(Transition.Outcome.REJECTED, before, Optional.empty(),
+							"Visible revision cannot be incremented", false, false, Optional.empty());
+				}
+				if (transition.state().revision() != nextRevision) {
+					return new ActionResult(Transition.Outcome.REJECTED, before, Optional.empty(),
+							"Dirty transition must advance the visible revision exactly once", false, false, Optional.empty());
+				}
+				visibleState = transition.state();
+			}
 			return new ActionResult(transition.outcome(), visibleState, Optional.empty(), transition.message(), false, false, Optional.empty());
 		}
 		GameState candidate = transition.state();
 		long expectedRevision;
 		try {
-			expectedRevision = Math.incrementExact(committedState.revision());
+			expectedRevision = Math.incrementExact(before.revision());
 		} catch (ArithmeticException overflow) {
 			return new ActionResult(Transition.Outcome.REJECTED, visibleState, Optional.empty(),
-					"Committed revision cannot be incremented", false, false, Optional.empty());
+					"Visible revision cannot be incremented", false, false, Optional.empty());
 		}
-		if (candidate.revision() != expectedRevision) {
+		if (candidate.revision() != expectedRevision || candidate.revision() <= committedState.revision()) {
 			return new ActionResult(Transition.Outcome.REJECTED, visibleState, Optional.empty(),
-					"Critical transition must advance the committed revision exactly once", false, false, Optional.empty());
+					"Critical transition must advance the visible revision and exceed the last committed revision",
+					false, false, Optional.empty());
 		}
 
 		StateStore.CommitResult save = store.commit(candidate);
@@ -139,7 +157,7 @@ public final class GameService {
 			}
 			try {
 				audit.append(new AuditSink.AuditEntry(metadata.timestamp(), metadata.actionId(),
-						action.getClass().getSimpleName(), actorId, candidate.revision(), before, candidate,
+						auditActionType(action, before, candidate), actorId, candidate.revision(), before, candidate,
 						"ACCEPTED"));
 			} catch (Exception auditFailure) {
 				warning = Optional.of(appendWarning(warning, "State committed; audit append failed: " + safeMessage(auditFailure)));
@@ -164,8 +182,10 @@ public final class GameService {
 		if (!isDirty()) return new CheckpointResult(false, false, "State is clean");
 		GameState candidate;
 		try {
-			candidate = new GameState(Math.incrementExact(committedState.revision()), visibleState.phase(),
-					visibleState.sessionNumber(), visibleState.settings(), visibleState.duos());
+			long checkpointRevision = visibleState.revision() > committedState.revision()
+					? visibleState.revision() : Math.incrementExact(committedState.revision());
+			candidate = new GameState(checkpointRevision, visibleState.phase(), visibleState.sessionNumber(),
+					visibleState.settings(), visibleState.duos());
 		} catch (RuntimeException invalid) {
 			fault = RuntimeFault.STORAGE_FAILED;
 			pendingCandidate = visibleState;
@@ -244,7 +264,7 @@ public final class GameService {
 			lastCriticalAction = metadata;
 			try {
 				audit.append(new AuditSink.AuditEntry(original.timestamp(), original.actionId(),
-						original.action().getClass().getSimpleName(), original.actorId(), candidate.revision(),
+						auditActionType(original.action(), original.before(), candidate), original.actorId(), candidate.revision(),
 						original.before(), candidate, "ACCEPTED_RECOVERED_NO_EFFECT_REPLAY"));
 			} catch (Exception auditFailure) {
 				return new RetryResult(RetryStatus.CONFIRMED,
@@ -272,6 +292,31 @@ public final class GameService {
 
 	private static String safeMessage(Throwable failure) {
 		return failure.getClass().getSimpleName();
+	}
+
+	private static String auditActionType(GameAction action, GameState before, GameState after) {
+		if (action instanceof GameAction.AdjustTime adjust) {
+			Duo beforeDuo = findDuo(before, adjust.playerId());
+			Duo afterDuo = findDuo(after, adjust.playerId());
+			if (beforeDuo != null && afterDuo != null) {
+				LifeTier from = LifeTierRules.derive(beforeDuo.remainingTicks(), before.settings());
+				LifeTier to = LifeTierRules.derive(afterDuo.remainingTicks(), after.settings());
+				return "AdjustTime:" + adjust.operation() + ":" + adjust.seconds() + "s:player=" + adjust.playerId()
+						+ ":balance=" + beforeDuo.remainingTicks() + "->" + afterDuo.remainingTicks()
+						+ ":tier=" + from + "->" + to;
+			}
+			return "AdjustTime:" + adjust.operation() + ":" + adjust.seconds() + "s";
+		}
+		if (action instanceof GameAction.PairPlayers pair && pair.initialBalanceTicks().isPresent()) {
+			return "PairPlayers:initialBalance=" + pair.initialBalanceTicks().getAsLong() + "ticks";
+		}
+		return action.getClass().getSimpleName();
+	}
+
+	private static Duo findDuo(GameState state, java.util.UUID playerId) {
+		return state.duos().values().stream()
+				.filter(duo -> duo.playerA().equals(playerId) || duo.playerB().equals(playerId))
+				.findFirst().orElse(null);
 	}
 
 	private static String appendWarning(Optional<String> current, String next) {

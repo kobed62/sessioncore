@@ -5,14 +5,18 @@ import java.util.Objects;
 public final class GameEngine {
 	private final SessionRules sessionRules;
 	private final DuoRules duoRules;
+	private final ClockRules clockRules;
+	private final TimeRules timeRules;
 
 	public GameEngine() {
-		this(new SessionRules(), new DuoRules());
+		this(new SessionRules(), new DuoRules(), new ClockRules(), new TimeRules());
 	}
 
-	GameEngine(SessionRules sessionRules, DuoRules duoRules) {
+	GameEngine(SessionRules sessionRules, DuoRules duoRules, ClockRules clockRules, TimeRules timeRules) {
 		this.sessionRules = Objects.requireNonNull(sessionRules, "sessionRules");
 		this.duoRules = Objects.requireNonNull(duoRules, "duoRules");
+		this.clockRules = Objects.requireNonNull(clockRules, "clockRules");
+		this.timeRules = Objects.requireNonNull(timeRules, "timeRules");
 	}
 
 	public Transition apply(GameState state, GameAction action, DecisionContext context) {
@@ -26,6 +30,9 @@ public final class GameEngine {
 			case GameAction.PauseSession ignored -> sessionRules.pause(state);
 			case GameAction.ResumeSession ignored -> sessionRules.resume(state);
 			case GameAction.EndSession ignored -> sessionRules.end(state);
+			case GameAction.AdvanceTick tick -> clockRules.advance(state, tick.onlinePlayers());
+			case GameAction.AdjustTime adjust -> timeRules.adjust(state, adjust);
+			case GameAction.UnpairPlayer unpair -> duoRules.unpair(state, unpair);
 		};
 	}
 }

@@ -3,6 +3,7 @@ package com.decalf.sessioncore.domain;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.OptionalLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -90,7 +91,7 @@ class GameEngineTest {
 	}
 
 	@Test
-	void pairingWhilePausedUsesThePinnedSettings() {
+	void pairingWhilePausedRequiresAndUsesExplicitBalanceWithPinnedSettings() {
 		SessionSettings pinned = settings(300, 2_000, 1_000, 500);
 		SessionSettings nextRound = settings(100, 1_000, 800, 400);
 		GameState paused = state(2, SessionPhase.PAUSED, 1, pinned, List.of());
@@ -98,12 +99,22 @@ class GameEngineTest {
 		Transition result = apply(paused, new GameAction.PairPlayers(
 				DomainTestFixtures.DUO_ONE,
 				DomainTestFixtures.PLAYER_A,
-				DomainTestFixtures.PLAYER_B
+				DomainTestFixtures.PLAYER_B,
+				OptionalLong.of(300)
 		), nextRound);
 
 		assertEquals(Transition.Outcome.ACCEPTED, result.outcome());
 		assertEquals(pinned, result.state().settings());
 		assertEquals(300, result.state().duos().get(DomainTestFixtures.DUO_ONE).remainingTicks());
+	}
+
+	@Test
+	void pairingAfterRoundStartRejectsImplicitBalance() {
+		GameState ended = state(2, SessionPhase.ENDED, 1, DomainTestFixtures.SETTINGS, List.of());
+		Transition result = apply(ended, new GameAction.PairPlayers(
+				DomainTestFixtures.DUO_ONE, DomainTestFixtures.PLAYER_A, DomainTestFixtures.PLAYER_B
+		), DomainTestFixtures.SETTINGS);
+		assertRejectedWithoutMutation(ended, result);
 	}
 
 	@Test

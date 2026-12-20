@@ -186,6 +186,68 @@ class GameServiceTest {
 		assertEquals(activeCandidate.duos(), service.state().duos());
 	}
 
+	@Test
+	void producerTimeAndUnpairActionsCommitAndAuditActualBeforeAfterSnapshots() {
+		SessionSettings settings = SessionSettings.fromSeconds(4, 10, 4, 2, 1, false,
+				EliminationPolicy.STATUS_ONLY, RoleKind.BOOGEYMAN);
+		GameState initial = GameState.create(0, SessionPhase.PAUSED, 1, settings,
+				List.of(new Duo(DUO, A, B, 80)));
+		FakeStore store = new FakeStore();
+		List<AuditSink.AuditEntry> auditEntries = new ArrayList<>();
+		GameService service = service(initial, store, EffectSink.noop(), auditEntries::add);
+		GameService.ActionResult set = service.execute(new GameAction.AdjustTime(A, GameAction.TimeOperation.SET, 0),
+				DecisionContext.usingCurrentSettings(initial), ACTOR);
+		assertTrue(set.committed());
+		assertEquals(0, service.state().duos().get(DUO).remainingTicks());
+		assertEquals(1, auditEntries.size());
+		assertTrue(auditEntries.getFirst().actionType().startsWith("AdjustTime:SET:0s:"));
+		assertTrue(auditEntries.getFirst().actionType().contains(":balance=80->0:tier="));
+		assertEquals(80, auditEntries.getFirst().before().duos().get(DUO).remainingTicks());
+		assertEquals(0, auditEntries.getFirst().after().duos().get(DUO).remainingTicks());
+
+		GameService.ActionResult unpair = service.execute(new GameAction.UnpairPlayer(A),
+				DecisionContext.usingCurrentSettings(service.state()), ACTOR);
+		assertTrue(unpair.committed());
+		assertTrue(service.state().duos().isEmpty());
+		assertEquals(2, store.commits);
+		assertEquals(2, auditEntries.size());
+		assertEquals("UnpairPlayer", auditEntries.getLast().actionType());
+		assertTrue(unpair.message().contains("removed balance 0 ticks"));
+	}
+
+	@Test
+	void ordinaryClockTickPublishesDirtyStateWithoutImmediateSave() {
+		SessionSettings settings = SessionSettings.fromSeconds(4, 10, 4, 2, 1, false,
+				EliminationPolicy.STATUS_ONLY, RoleKind.BOOGEYMAN);
+		GameState initial = GameState.create(0, SessionPhase.ACTIVE, 1, settings,
+				List.of(new Duo(DUO, A, B, 90)));
+		FakeStore store = new FakeStore();
+		GameService service = service(initial, store, EffectSink.noop(), AuditSink.noop());
+		GameService.ActionResult result = service.execute(new GameAction.AdvanceTick(java.util.Set.of(A)),
+				DecisionContext.usingCurrentSettings(initial), null);
+		assertEquals(1, result.state().revision());
+		assertEquals(89, result.state().duos().get(DUO).remainingTicks());
+		assertFalse(result.committed());
+		assertTrue(service.isDirty());
+		assertEquals(0, store.commits);
+	}
+
+	@Test
+	void lifeTierCrossingTickCommitsCandidateBeforePublishing() {
+		SessionSettings settings = SessionSettings.fromSeconds(4, 10, 4, 2, 1, false,
+				EliminationPolicy.STATUS_ONLY, RoleKind.BOOGEYMAN);
+		GameState initial = GameState.create(0, SessionPhase.ACTIVE, 1, settings,
+				List.of(new Duo(DUO, A, B, 81)));
+		FakeStore store = new FakeStore();
+		GameService service = service(initial, store, EffectSink.noop(), AuditSink.noop());
+		store.onCommit = candidate -> assertEquals(80, candidate.duos().get(DUO).remainingTicks());
+		GameService.ActionResult result = service.execute(new GameAction.AdvanceTick(java.util.Set.of(B)),
+				DecisionContext.usingCurrentSettings(initial), null);
+		assertTrue(result.committed());
+		assertEquals(80, service.state().duos().get(DUO).remainingTicks());
+		assertEquals(1, store.commits);
+	}
+
 	private static GameService service(GameState initial, FakeStore store, EffectSink effects, AuditSink audit) {
 		return new GameService(initial, new GameEngine(), store, effects, audit, () -> true);
 	}

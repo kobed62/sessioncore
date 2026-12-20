@@ -41,6 +41,20 @@ loom {
 			programArgs "--username", "Bob"
 			runDir = "run/client2"
 		}
+		client3 {
+			client()
+			ideConfigGenerated(true)
+			name = "Client 3 (Charlie)"
+			programArgs "--username", "Charlie"
+			runDir = "run/client3"
+		}
+		client4 {
+			client()
+			ideConfigGenerated(true)
+			name = "Client 4 (Dana)"
+			programArgs "--username", "Dana"
+			runDir = "run/client4"
+		}
 	}
 }
 

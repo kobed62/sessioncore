@@ -16,6 +16,10 @@ public record Transition(Outcome outcome, GameState state, boolean requiresCommi
 		return new Transition(Outcome.ACCEPTED, state, true, message);
 	}
 
+	public static Transition dirty(GameState state, String message) {
+		return new Transition(Outcome.ACCEPTED, state, false, message);
+	}
+
 	public static Transition rejected(GameState unchangedState, String message) {
 		return new Transition(Outcome.REJECTED, unchangedState, false, message);
 	}
