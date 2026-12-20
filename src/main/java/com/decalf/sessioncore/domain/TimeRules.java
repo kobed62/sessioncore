@@ -26,7 +26,7 @@ public final class TimeRules {
 		long beforeTicks = target.remainingTicks();
 		long afterTicks = switch (action.operation()) {
 			case ADD -> requestedTicks >= maximum - beforeTicks ? maximum : beforeTicks + requestedTicks;
-			case SUBTRACT -> requestedTicks >= beforeTicks ? 0 : beforeTicks - requestedTicks;
+			case SUBTRACT -> subtractTicks(beforeTicks, requestedTicks);
 			case SET -> requestedTicks;
 		};
 		if (afterTicks == beforeTicks) return Transition.noChange(state, "Duo balance is unchanged");
@@ -39,10 +39,19 @@ public final class TimeRules {
 		}
 		Map<UUID, Duo> duos = new HashMap<>(state.duos());
 		duos.put(target.id(), new Duo(target.id(), target.playerA(), target.playerB(), afterTicks));
-		GameState adjusted = new GameState(revision, state.phase(), state.sessionNumber(), state.settings(), duos);
+		GameState adjusted = new GameState(revision, state.phase(), state.sessionNumber(), state.settings(), duos,
+				state.noticesByPlayer());
 		LifeTier beforeTier = LifeTierRules.derive(beforeTicks, state.settings());
 		LifeTier afterTier = LifeTierRules.derive(afterTicks, state.settings());
 		String message = "Duo balance " + beforeTicks + " -> " + afterTicks + " ticks; tier " + beforeTier + " -> " + afterTier;
 		return Transition.accepted(adjusted, message);
+	}
+
+	/** Applies a nonnegative penalty using the same zero clamp as producer subtraction. */
+	public static long subtractTicks(long currentTicks, long penaltyTicks) {
+		if (currentTicks < 0 || penaltyTicks < 0) {
+			throw new IllegalArgumentException("Current time and penalty must be nonnegative");
+		}
+		return penaltyTicks >= currentTicks ? 0 : currentTicks - penaltyTicks;
 	}
 }

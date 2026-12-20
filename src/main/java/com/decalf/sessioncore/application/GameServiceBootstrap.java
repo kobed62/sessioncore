@@ -41,7 +41,7 @@ public final class GameServiceBootstrap {
 			GameState paused;
 			try {
 				paused = new GameState(Math.incrementExact(initial.revision()), SessionPhase.PAUSED,
-						initial.sessionNumber(), initial.settings(), initial.duos());
+						initial.sessionNumber(), initial.settings(), initial.duos(), initial.noticesByPlayer());
 			} catch (RuntimeException invalid) {
 				return new Blocked("Could not construct safe PAUSED recovery state: " + invalid.getClass().getSimpleName(), backupRevision);
 			}

@@ -38,7 +38,7 @@ class JsonStateStoreTest {
 	void reportsUnsupportedSchemaAndDoesNotTreatItAsMissing() throws IOException {
 		JsonStateStore store = store();
 		Files.createDirectories(store.statePath().getParent());
-		Files.writeString(store.statePath(), "{\"schemaVersion\":2}");
+		Files.writeString(store.statePath(), "{\"schemaVersion\":99}");
 
 		StateStore.RecoveryRequired result = assertInstanceOf(StateStore.RecoveryRequired.class, store.load());
 

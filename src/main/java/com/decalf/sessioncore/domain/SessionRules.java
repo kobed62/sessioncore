@@ -30,7 +30,8 @@ public final class SessionRules {
 				SessionPhase.ACTIVE,
 				nextSessionNumber,
 				nextSettings,
-				state.duos()
+				state.duos(),
+				state.noticesByPlayer()
 		);
 		return Transition.accepted(started, "Session started");
 	}
@@ -68,7 +69,7 @@ public final class SessionRules {
 		}
 
 		GameState changed = new GameState(
-				nextRevision, phase, state.sessionNumber(), state.settings(), state.duos()
+				nextRevision, phase, state.sessionNumber(), state.settings(), state.duos(), state.noticesByPlayer()
 		);
 		return Transition.accepted(changed, message);
 	}

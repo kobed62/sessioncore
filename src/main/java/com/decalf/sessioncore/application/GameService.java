@@ -9,6 +9,7 @@ import com.decalf.sessioncore.domain.LifeTier;
 import com.decalf.sessioncore.domain.LifeTierRules;
 import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.Transition;
+import com.decalf.sessioncore.domain.PlannedEffect;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -146,12 +147,12 @@ public final class GameService {
 			visibleState = candidate;
 			pendingCandidate = null;
 			CriticalAction metadata = new CriticalAction(UUID.randomUUID(), action, actorId,
-					candidate.revision(), clock.instant());
+					candidate.revision(), clock.instant(), transition.effects());
 			lastCriticalAction = metadata;
 			pendingAction = null;
 			Optional<String> warning = Optional.empty();
 			try {
-				effects.apply(action, before, candidate);
+				effects.apply(action, before, candidate, transition.effects());
 			} catch (RuntimeException effectFailure) {
 				warning = Optional.of("State committed; effect failed: " + safeMessage(effectFailure));
 			}
@@ -167,7 +168,8 @@ public final class GameService {
 		}
 
 		pendingCandidate = candidate;
-		pendingAction = new PendingAction(UUID.randomUUID(), action, actorId, before, candidate, clock.instant());
+		pendingAction = new PendingAction(UUID.randomUUID(), action, actorId, before, candidate, clock.instant(),
+				transition.effects());
 		fault = save instanceof StateStore.Uncertain ? RuntimeFault.STORAGE_UNCERTAIN : RuntimeFault.STORAGE_FAILED;
 		String reason = save instanceof StateStore.Uncommitted uncommitted ? uncommitted.reason()
 				: ((StateStore.Uncertain) save).reason();
@@ -185,7 +187,7 @@ public final class GameService {
 			long checkpointRevision = visibleState.revision() > committedState.revision()
 					? visibleState.revision() : Math.incrementExact(committedState.revision());
 			candidate = new GameState(checkpointRevision, visibleState.phase(), visibleState.sessionNumber(),
-					visibleState.settings(), visibleState.duos());
+					visibleState.settings(), visibleState.duos(), visibleState.noticesByPlayer());
 		} catch (RuntimeException invalid) {
 			fault = RuntimeFault.STORAGE_FAILED;
 			pendingCandidate = visibleState;
@@ -237,7 +239,7 @@ public final class GameService {
 			try {
 				paused = new GameState(Math.incrementExact(candidate.revision()),
 						SessionPhase.PAUSED, candidate.sessionNumber(),
-						candidate.settings(), candidate.duos());
+						candidate.settings(), candidate.duos(), candidate.noticesByPlayer());
 			} catch (RuntimeException invalid) {
 				fault = RuntimeFault.STORAGE_FAILED;
 				return new RetryResult(RetryStatus.FAILED, "Could not construct PAUSED recovery state");
@@ -260,7 +262,7 @@ public final class GameService {
 		fault = RuntimeFault.NONE;
 		if (original != null) {
 			CriticalAction metadata = new CriticalAction(original.actionId(), original.action(), original.actorId(),
-					candidate.revision(), original.timestamp());
+					candidate.revision(), original.timestamp(), original.effects());
 			lastCriticalAction = metadata;
 			try {
 				audit.append(new AuditSink.AuditEntry(original.timestamp(), original.actionId(),
@@ -295,6 +297,19 @@ public final class GameService {
 	}
 
 	private static String auditActionType(GameAction action, GameState before, GameState after) {
+		if (action instanceof GameAction.PlayerDied death) {
+			Duo beforeDuo = findDuo(before, death.victimId());
+			if (beforeDuo != null) {
+				UUID partner = beforeDuo.playerA().equals(death.victimId()) ? beforeDuo.playerB() : beforeDuo.playerA();
+				Duo afterDuo = findDuo(after, death.victimId());
+				long afterTicks = afterDuo == null ? beforeDuo.remainingTicks() : afterDuo.remainingTicks();
+				return "PlayerDied:event=" + death.eventId() + ":victim=" + death.victimId()
+						+ ":partner=" + partner + ":cause=" + death.cause()
+						+ ":penalty=" + (beforeDuo.remainingTicks() - afterTicks)
+						+ ":balance=" + beforeDuo.remainingTicks() + "->" + afterTicks;
+			}
+			return "PlayerDied:event=" + death.eventId() + ":victim=" + death.victimId() + ":cause=" + death.cause();
+		}
 		if (action instanceof GameAction.AdjustTime adjust) {
 			Duo beforeDuo = findDuo(before, adjust.playerId());
 			Duo afterDuo = findDuo(after, adjust.playerId());
@@ -328,9 +343,12 @@ public final class GameService {
 	public record RetryResult(RetryStatus status, String message) { }
 	public record CheckpointResult(boolean committed, boolean faulted, String message) { }
 	private record PendingAction(UUID actionId, GameAction action, UUID actorId, GameState before,
-			GameState candidate, Instant timestamp) { }
+			GameState candidate, Instant timestamp, java.util.List<PlannedEffect> effects) { }
 
-	public record CriticalAction(UUID actionId, GameAction action, UUID actorId, long revision, Instant timestamp) { }
+	public record CriticalAction(UUID actionId, GameAction action, UUID actorId, long revision, Instant timestamp,
+			java.util.List<PlannedEffect> effects) {
+		public CriticalAction { effects = java.util.List.copyOf(effects); }
+	}
 
 	public record ActionResult(Transition.Outcome outcome, GameState state, Optional<GameState> pendingCandidate,
 			String message, boolean committed, boolean runtimeFaulted, Optional<String> warning) {

@@ -17,8 +17,14 @@ public record GameState(
 		SessionPhase phase,
 		int sessionNumber,
 		SessionSettings settings,
-		Map<UUID, Duo> duos
+		Map<UUID, Duo> duos,
+		Map<UUID, java.util.List<Notice>> noticesByPlayer
 ) {
+	public GameState(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
+			Map<UUID, Duo> duos) {
+		this(revision, phase, sessionNumber, settings, duos, Map.of());
+	}
+
 	public GameState {
 		if (revision < 0) {
 			throw new IllegalArgumentException("Revision cannot be negative");
@@ -35,6 +41,7 @@ public record GameState(
 		}
 		Objects.requireNonNull(settings, "settings");
 		Objects.requireNonNull(duos, "duos");
+		Objects.requireNonNull(noticesByPlayer, "noticesByPlayer");
 
 		Map<UUID, Duo> copiedDuos = new HashMap<>();
 		Set<UUID> members = new HashSet<>();
@@ -55,6 +62,20 @@ public record GameState(
 			}
 		}
 		duos = Map.copyOf(copiedDuos);
+		Map<UUID, java.util.List<Notice>> copiedNotices = new HashMap<>();
+		Set<UUID> noticeIds = new HashSet<>();
+		for (Map.Entry<UUID, java.util.List<Notice>> entry : noticesByPlayer.entrySet()) {
+			UUID recipient = Objects.requireNonNull(entry.getKey(), "notice recipient");
+			java.util.List<Notice> backlog = java.util.List.copyOf(Objects.requireNonNull(entry.getValue(), "notice backlog"));
+			if (backlog.isEmpty()) throw new IllegalArgumentException("Empty notice backlogs must be omitted");
+			if (backlog.size() > Notice.MAX_BACKLOG_PER_PLAYER) throw new IllegalArgumentException("Notice backlog exceeds its configured bound");
+			for (Notice notice : backlog) {
+				if (!notice.recipientId().equals(recipient)) throw new IllegalArgumentException("Notice recipient does not match backlog key");
+				if (!noticeIds.add(notice.id())) throw new IllegalArgumentException("Notice IDs must be unique");
+			}
+			copiedNotices.put(recipient, backlog);
+		}
+		noticesByPlayer = Map.copyOf(copiedNotices);
 	}
 
 	public static GameState empty(SessionSettings settings) {
@@ -77,5 +98,16 @@ public record GameState(
 			}
 		}
 		return new GameState(revision, phase, sessionNumber, settings, duosById);
+	}
+
+	public static GameState create(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
+			Collection<Duo> duos, Map<UUID, java.util.List<Notice>> noticesByPlayer) {
+		Objects.requireNonNull(duos, "duos");
+		Map<UUID, Duo> duosById = new HashMap<>();
+		for (Duo duo : duos) {
+			Objects.requireNonNull(duo, "duo");
+			if (duosById.putIfAbsent(duo.id(), duo) != null) throw new IllegalArgumentException("Duo IDs must be unique");
+		}
+		return new GameState(revision, phase, sessionNumber, settings, duosById, noticesByPlayer);
 	}
 }

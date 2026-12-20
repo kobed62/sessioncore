@@ -86,6 +86,12 @@ final class ProducerCommands {
 				.append(" | save ").append(service.isDirty() ? "dirty" : "clean")
 				.append(" | fault ").append(service.fault());
 		service.pendingCandidate().ifPresent(candidate -> message.append(" | pending revision ").append(candidate.revision()));
+		service.lastCriticalAction().ifPresent(last -> message.append("\nLast critical: ")
+				.append(last.action().getClass().getSimpleName()).append(" at revision ").append(last.revision()));
+		message.append("\nLast death effect: ").append(runtime.lastDeathEffectOutcome());
+		if (runtime.unresolvedDeathDiagnostic() != null) {
+			message.append("\nUnresolved death: ").append(runtime.unresolvedDeathDiagnostic());
+		}
 		message.append("\nDuos: ");
 		if (state.duos().isEmpty()) message.append("none");
 		else state.duos().values().stream().sorted((left, right) -> left.id().compareTo(right.id()))
@@ -184,7 +190,7 @@ final class ProducerCommands {
 		ServerRuntime runtime = readyRuntime(source);
 		if (runtime == null) return 0;
 		GameService.RetryResult result = runtime.gameService().retrySave();
-		if (result.status() == GameService.RetryStatus.CONFIRMED) runtime.reconcileHud();
+		if (result.status() == GameService.RetryStatus.CONFIRMED) runtime.reconcileAfterSaveRetry();
 		return result.status() == GameService.RetryStatus.CONFIRMED
 				? success(source, result.message()) : failure(source, result.message());
 	}

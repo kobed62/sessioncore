@@ -3,6 +3,7 @@ package com.decalf.sessioncore.persistence;
 import com.decalf.sessioncore.domain.Duo;
 import com.decalf.sessioncore.domain.EliminationPolicy;
 import com.decalf.sessioncore.domain.GameState;
+import com.decalf.sessioncore.domain.Notice;
 import com.decalf.sessioncore.domain.RoleKind;
 import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.SessionSettings;
@@ -18,11 +19,14 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
 public final class StateCodec {
-	public static final int SCHEMA_VERSION = 1;
+	public static final int SCHEMA_VERSION = 2;
 
 	public String encode(GameState state) {
 		if (state == null) {
@@ -42,12 +46,42 @@ public final class StateCodec {
 					.sorted(Comparator.comparing(duo -> duo.id().toString()))
 					.forEach(duo -> writeDuo(writer, duo));
 			writer.endArray();
+			writer.name("noticesByPlayer").beginObject();
+			state.noticesByPlayer().entrySet().stream().sorted(Map.Entry.comparingByKey(Comparator.comparing(UUID::toString)))
+					.forEach(entry -> {
+						try {
+							writer.name(entry.getKey().toString()).beginArray();
+							for (Notice notice : entry.getValue()) writeNotice(writer, notice);
+							writer.endArray();
+						} catch (IOException failure) {
+							throw new IllegalStateException("Could not encode notice backlog", failure);
+						}
+					});
+			writer.endObject();
 			writer.endObject();
 			writer.flush();
 		} catch (IOException failure) {
 			throw new IllegalStateException("Could not encode game state", failure);
 		}
 		return output.toString();
+	}
+
+	private void writeNotice(JsonWriter writer, Notice notice) throws IOException {
+		writer.beginObject();
+		writer.name("id").value(notice.id().toString());
+		writer.name("recipientId").value(notice.recipientId().toString());
+		writer.name("eventId").value(notice.eventId().toString());
+		writer.name("sessionNumber").value(notice.sessionNumber());
+		writer.name("kind").value(notice.kind().name());
+		writer.name("victimId");
+		if (notice.victimId().isPresent()) writer.value(notice.victimId().orElseThrow().toString()); else writer.nullValue();
+		writer.name("cause");
+		if (notice.cause().isPresent()) writer.value(notice.cause().orElseThrow().name()); else writer.nullValue();
+		writer.name("penaltyTicks").value(notice.penaltyTicks());
+		writer.name("balanceBeforeTicks").value(notice.balanceBeforeTicks());
+		writer.name("balanceAfterTicks").value(notice.balanceAfterTicks());
+		writer.name("omittedCount").value(notice.omittedCount());
+		writer.endObject();
 	}
 
 	public GameState decode(String json) {
@@ -109,6 +143,7 @@ public final class StateCodec {
 		Integer sessionNumber = null;
 		SessionSettings settings = null;
 		List<Duo> duos = null;
+		Map<UUID, List<Notice>> notices = null;
 		while (reader.hasNext()) {
 			String name = nextField(reader, fields, "$");
 			switch (name) {
@@ -118,11 +153,12 @@ public final class StateCodec {
 				case "sessionNumber" -> sessionNumber = readInt(reader, name);
 				case "roundSettings" -> settings = readSettings(reader);
 				case "duos" -> duos = readDuos(reader);
+				case "noticesByPlayer" -> notices = readNotices(reader);
 				default -> throw invalid(name, "unknown field");
 			}
 		}
 		reader.endObject();
-		if (schemaVersion != SCHEMA_VERSION) {
+		if (schemaVersion != 1 && schemaVersion != SCHEMA_VERSION) {
 			throw new StateCodecException(
 					StateCodecException.Kind.UNSUPPORTED_SCHEMA,
 					"schemaVersion",
@@ -130,8 +166,10 @@ public final class StateCodec {
 			);
 		}
 		requireFields(fields, Set.of("schemaVersion", "revision", "phase", "sessionNumber", "roundSettings", "duos"), "$");
+		if (schemaVersion == SCHEMA_VERSION && notices == null) throw invalid("noticesByPlayer", "missing required field");
 		try {
-			return GameState.create(revision, phase, sessionNumber, settings, duos);
+			return GameState.create(revision, phase, sessionNumber, settings, duos,
+					notices == null ? Map.of() : notices);
 		} catch (IllegalArgumentException | NullPointerException failure) {
 			throw new StateCodecException(
 					StateCodecException.Kind.INVALID_STATE,
@@ -139,6 +177,73 @@ public final class StateCodec {
 					"State violates domain invariants: " + failure.getMessage(),
 					failure
 			);
+		}
+	}
+
+	private Map<UUID, List<Notice>> readNotices(JsonReader reader) throws IOException {
+		String path = "noticesByPlayer";
+		requireToken(reader, JsonToken.BEGIN_OBJECT, path, "expected an object");
+		reader.beginObject();
+		Set<String> fields = new HashSet<>();
+		Map<UUID, List<Notice>> notices = new HashMap<>();
+		while (reader.hasNext()) {
+			String key = nextField(reader, fields, path);
+			UUID recipient = parseUuid(key, path + "." + key);
+			requireToken(reader, JsonToken.BEGIN_ARRAY, path + "." + key, "expected an array");
+			reader.beginArray();
+			List<Notice> backlog = new ArrayList<>();
+			int index = 0;
+			while (reader.hasNext()) backlog.add(readNotice(reader, recipient, path + "." + key + "[" + index++ + "]"));
+			reader.endArray();
+			if (backlog.isEmpty()) throw invalid(path + "." + key, "empty backlog must be omitted");
+			notices.put(recipient, List.copyOf(backlog));
+		}
+		reader.endObject();
+		return Map.copyOf(notices);
+	}
+
+	private Notice readNotice(JsonReader reader, UUID recipient, String path) throws IOException {
+		requireToken(reader, JsonToken.BEGIN_OBJECT, path, "expected an object");
+		reader.beginObject();
+		Set<String> fields = new HashSet<>();
+		UUID id = null;
+		UUID recipientId = null;
+		UUID eventId = null;
+		Integer sessionNumber = null;
+		Notice.Kind kind = null;
+		Optional<UUID> victimId = null;
+		Optional<com.decalf.sessioncore.domain.GameAction.DeathCause> cause = null;
+		Long penalty = null;
+		Long before = null;
+		Long after = null;
+		Long omitted = null;
+		while (reader.hasNext()) {
+			String name = nextField(reader, fields, path);
+			String field = path + "." + name;
+			switch (name) {
+				case "id" -> id = readUuid(reader, field);
+				case "recipientId" -> recipientId = readUuid(reader, field);
+				case "eventId" -> eventId = readUuid(reader, field);
+				case "sessionNumber" -> sessionNumber = readInt(reader, field);
+				case "kind" -> kind = readEnum(reader, field, Notice.Kind.class);
+				case "victimId" -> victimId = readOptionalUuid(reader, field);
+				case "cause" -> cause = readOptionalEnum(reader, field, com.decalf.sessioncore.domain.GameAction.DeathCause.class);
+				case "penaltyTicks" -> penalty = readLong(reader, field);
+				case "balanceBeforeTicks" -> before = readLong(reader, field);
+				case "balanceAfterTicks" -> after = readLong(reader, field);
+				case "omittedCount" -> omitted = readLong(reader, field);
+				default -> throw invalid(field, "unknown field");
+			}
+		}
+		reader.endObject();
+		requireFields(fields, Set.of("id", "recipientId", "eventId", "sessionNumber", "kind", "victimId", "cause",
+				"penaltyTicks", "balanceBeforeTicks", "balanceAfterTicks", "omittedCount"), path);
+		try {
+			if (!recipient.equals(recipientId)) throw new IllegalArgumentException("recipient does not match backlog key");
+			return new Notice(id, recipientId, eventId, sessionNumber, kind, victimId, cause, penalty, before, after, omitted);
+		} catch (IllegalArgumentException | NullPointerException failure) {
+			throw new StateCodecException(StateCodecException.Kind.INVALID_STATE, path,
+					"Invalid notice: " + failure.getMessage(), failure);
 		}
 	}
 
@@ -251,11 +356,30 @@ public final class StateCodec {
 
 	private UUID readUuid(JsonReader reader, String path) throws IOException {
 		requireToken(reader, JsonToken.STRING, path, "expected a UUID string");
-		String value = reader.nextString();
+		return parseUuid(reader.nextString(), path);
+	}
+
+	private Optional<UUID> readOptionalUuid(JsonReader reader, String path) throws IOException {
+		if (reader.peek() == JsonToken.NULL) {
+			reader.nextNull();
+			return Optional.empty();
+		}
+		return Optional.of(readUuid(reader, path));
+	}
+
+	private UUID parseUuid(String value, String path) {
 		if (!value.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) {
 			throw invalid(path, "expected a canonical UUID");
 		}
 		return UUID.fromString(value);
+	}
+
+	private <E extends Enum<E>> Optional<E> readOptionalEnum(JsonReader reader, String path, Class<E> enumType) throws IOException {
+		if (reader.peek() == JsonToken.NULL) {
+			reader.nextNull();
+			return Optional.empty();
+		}
+		return Optional.of(readEnum(reader, path, enumType));
 	}
 
 	private long readLong(JsonReader reader, String path) throws IOException {

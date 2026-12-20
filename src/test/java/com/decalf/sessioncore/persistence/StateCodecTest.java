@@ -4,9 +4,14 @@ import com.decalf.sessioncore.domain.Duo;
 import com.decalf.sessioncore.domain.GameState;
 import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.SessionSettings;
+import com.decalf.sessioncore.domain.Notice;
+import com.decalf.sessioncore.domain.GameAction;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -94,9 +99,27 @@ class StateCodecTest {
 
 		String json = codec.encode(GameState.empty(SessionSettings.defaults()));
 		StateCodecException failure = assertThrows(
-				StateCodecException.class, () -> codec.decode(json.replace("\"schemaVersion\": 1", "\"schemaVersion\": 2"))
+			StateCodecException.class, () -> codec.decode(json.replace("\"schemaVersion\": 2", "\"schemaVersion\": 3"))
 		);
 		assertEquals(StateCodecException.Kind.UNSUPPORTED_SCHEMA, failure.kind());
+	}
+
+	@Test
+	void roundTripsPrivateDeathNoticeAndReadsLegacySchemaWithoutBacklog() {
+		UUID recipient = UUID.fromString("00000000-0000-0000-0000-000000000011");
+		Notice notice = Notice.death(UUID.fromString("00000000-0000-0000-0000-000000000099"), recipient,
+				2, UUID.fromString("00000000-0000-0000-0000-000000000012"), GameAction.DeathCause.FALL, 100, 80);
+		GameState state = GameState.create(4, SessionPhase.PAUSED, 2, SessionSettings.defaults(), List.of(),
+				Map.of(recipient, List.of(notice)));
+		String json = codec.encode(state);
+		assertEquals(state, codec.decode(json));
+		assertTrue(json.contains("\"penaltyTicks\": 20"));
+
+		String legacy = codec.encode(GameState.empty(SessionSettings.defaults()))
+				.replace("\"schemaVersion\": 2", "\"schemaVersion\": 1")
+				.replace("  \"noticesByPlayer\": {\n  }\n", "");
+		GameState oldState = codec.decode(legacy);
+		assertTrue(oldState.noticesByPlayer().isEmpty());
 	}
 
 	@Test

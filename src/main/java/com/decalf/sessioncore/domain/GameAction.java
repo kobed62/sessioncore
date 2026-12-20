@@ -3,12 +3,13 @@ package com.decalf.sessioncore.domain;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.Set;
+import java.util.Optional;
 import java.util.OptionalLong;
 
 public sealed interface GameAction
 		permits GameAction.PairPlayers, GameAction.StartSession, GameAction.PauseSession,
 		GameAction.ResumeSession, GameAction.EndSession, GameAction.AdvanceTick,
-		GameAction.AdjustTime, GameAction.UnpairPlayer {
+		GameAction.AdjustTime, GameAction.UnpairPlayer, GameAction.PlayerDied, GameAction.AcknowledgeNotices {
 
 	record PairPlayers(UUID duoId, UUID playerA, UUID playerB, OptionalLong initialBalanceTicks) implements GameAction {
 		public PairPlayers(UUID duoId, UUID playerA, UUID playerB) {
@@ -34,6 +35,25 @@ public sealed interface GameAction
 		public UnpairPlayer { Objects.requireNonNull(playerId, "playerId"); }
 	}
 
+	record PlayerDied(UUID eventId, UUID victimId, DeathCause cause, Optional<UUID> creditedPlayerId,
+			DeathOrigin origin, Set<UUID> onlinePlayers) implements GameAction {
+		public PlayerDied {
+			Objects.requireNonNull(eventId, "eventId");
+			Objects.requireNonNull(victimId, "victimId");
+			Objects.requireNonNull(cause, "cause");
+			Objects.requireNonNull(creditedPlayerId, "creditedPlayerId");
+			Objects.requireNonNull(origin, "origin");
+			onlinePlayers = Set.copyOf(Objects.requireNonNull(onlinePlayers, "onlinePlayers"));
+		}
+	}
+
+	record AcknowledgeNotices(UUID playerId, Set<UUID> noticeIds) implements GameAction {
+		public AcknowledgeNotices {
+			Objects.requireNonNull(playerId, "playerId");
+			noticeIds = Set.copyOf(Objects.requireNonNull(noticeIds, "noticeIds"));
+		}
+	}
+
 	record StartSession() implements GameAction {
 	}
 
@@ -53,4 +73,8 @@ public sealed interface GameAction
 	}
 
 	enum TimeOperation { ADD, SET, SUBTRACT }
+
+	enum DeathCause { PLAYER, PROJECTILE, FALL, FIRE, DROWNING, EXPLOSION, VOID, OTHER }
+
+	enum DeathOrigin { NATURAL, SESSIONCORE_FORCED }
 }

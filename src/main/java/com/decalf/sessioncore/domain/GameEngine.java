@@ -7,16 +7,21 @@ public final class GameEngine {
 	private final DuoRules duoRules;
 	private final ClockRules clockRules;
 	private final TimeRules timeRules;
+	private final DeathRules deathRules;
+	private final NoticeRules noticeRules;
 
 	public GameEngine() {
-		this(new SessionRules(), new DuoRules(), new ClockRules(), new TimeRules());
+		this(new SessionRules(), new DuoRules(), new ClockRules(), new TimeRules(), new DeathRules(), new NoticeRules());
 	}
 
-	GameEngine(SessionRules sessionRules, DuoRules duoRules, ClockRules clockRules, TimeRules timeRules) {
+	GameEngine(SessionRules sessionRules, DuoRules duoRules, ClockRules clockRules, TimeRules timeRules,
+			DeathRules deathRules, NoticeRules noticeRules) {
 		this.sessionRules = Objects.requireNonNull(sessionRules, "sessionRules");
 		this.duoRules = Objects.requireNonNull(duoRules, "duoRules");
 		this.clockRules = Objects.requireNonNull(clockRules, "clockRules");
 		this.timeRules = Objects.requireNonNull(timeRules, "timeRules");
+		this.deathRules = Objects.requireNonNull(deathRules, "deathRules");
+		this.noticeRules = Objects.requireNonNull(noticeRules, "noticeRules");
 	}
 
 	public Transition apply(GameState state, GameAction action, DecisionContext context) {
@@ -33,6 +38,8 @@ public final class GameEngine {
 			case GameAction.AdvanceTick tick -> clockRules.advance(state, tick.onlinePlayers());
 			case GameAction.AdjustTime adjust -> timeRules.adjust(state, adjust);
 			case GameAction.UnpairPlayer unpair -> duoRules.unpair(state, unpair);
+			case GameAction.PlayerDied death -> deathRules.playerDied(state, death);
+			case GameAction.AcknowledgeNotices acknowledge -> noticeRules.acknowledge(state, acknowledge);
 		};
 	}
 }

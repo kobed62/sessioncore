@@ -7,7 +7,11 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.LivingEntity;
 
 import java.util.UUID;
 
@@ -29,6 +33,7 @@ public final class FabricHooks {
 		ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, newPlayer, alive) -> {
 			hooks.refreshPlayerHud(newPlayer.level().getServer(), newPlayer);
 		});
+		ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> hooks.observeDeath(entity, source));
 		CommandRegistrationCallback.EVENT.register((dispatcher, buildContext, selection) ->
 				new ProducerCommands(() -> hooks.runtime).register(dispatcher));
 	}
@@ -86,5 +91,11 @@ public final class FabricHooks {
 		};
 		if (server.isSameThread()) refresh.run();
 		else server.execute(refresh);
+	}
+
+	private void observeDeath(LivingEntity entity, DamageSource source) {
+		if (!(entity instanceof ServerPlayer player)) return;
+		MinecraftServer server = player.level().getServer();
+		if (runtime != null && runtime.owns(server)) runtime.playerDied(player, source);
 	}
 }

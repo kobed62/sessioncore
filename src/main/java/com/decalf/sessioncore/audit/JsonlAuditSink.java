@@ -2,9 +2,11 @@ package com.decalf.sessioncore.audit;
 
 import com.decalf.sessioncore.application.AuditSink;
 import com.decalf.sessioncore.domain.GameState;
+import com.decalf.sessioncore.persistence.StateCodec;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -17,7 +19,9 @@ import java.util.Objects;
 
 /** World-scoped append-only JSONL audit log. Audit failure never changes committed game state. */
 public final class JsonlAuditSink implements AuditSink {
+	private static final long MAX_ACTIVE_BYTES = 16L * 1024 * 1024;
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
+	private static final StateCodec STATE_CODEC = new StateCodec();
 	private final Path path;
 
 	public JsonlAuditSink(Path worldRoot) {
@@ -44,6 +48,7 @@ public final class JsonlAuditSink implements AuditSink {
 		json.addProperty("outcome", entry.outcome());
 		byte[] line = (GSON.toJson(json) + "\n").getBytes(StandardCharsets.UTF_8);
 		Files.createDirectories(path.getParent());
+		rotateIfNeeded(line.length);
 		try (FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
 				StandardOpenOption.APPEND)) {
 			ByteBuffer buffer = ByteBuffer.wrap(line);
@@ -52,7 +57,14 @@ public final class JsonlAuditSink implements AuditSink {
 		}
 	}
 
+	private void rotateIfNeeded(int incomingBytes) throws IOException {
+		if (!Files.exists(path) || Files.size(path) == 0) return;
+		if (Files.size(path) <= MAX_ACTIVE_BYTES - incomingBytes) return;
+		Path rotated = path.resolveSibling(path.getFileName() + ".1");
+		Files.move(path, rotated, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+	}
+
 	private static com.google.gson.JsonElement stateTree(GameState state) {
-		return GSON.toJsonTree(Objects.requireNonNull(state, "state"));
+		return JsonParser.parseString(STATE_CODEC.encode(Objects.requireNonNull(state, "state")));
 	}
 }

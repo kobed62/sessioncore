@@ -233,6 +233,92 @@ class GameServiceTest {
 	}
 
 	@Test
+	void naturalDeathPlanReachesEffectSinkOnlyAfterCriticalCommit() {
+		SessionSettings settings = SessionSettings.fromSeconds(4, 10, 4, 2, 1, false,
+				EliminationPolicy.STATUS_ONLY, RoleKind.BOOGEYMAN);
+		GameState initial = GameState.create(0, SessionPhase.ACTIVE, 1, settings,
+				List.of(new Duo(DUO, A, B, 100)));
+		FakeStore store = new FakeStore();
+		List<PlannedEffect> applied = new ArrayList<>();
+		List<AuditSink.AuditEntry> auditEntries = new ArrayList<>();
+		EffectSink sink = new EffectSink() {
+			@Override public void apply(GameAction action, GameState before, GameState committed) { }
+			@Override public void apply(GameAction action, GameState before, GameState committed,
+					List<PlannedEffect> plannedEffects) {
+				assertEquals(1, store.commits);
+				applied.addAll(plannedEffects);
+			}
+		};
+		GameService service = service(initial, store, sink, auditEntries::add);
+		GameAction.PlayerDied death = new GameAction.PlayerDied(UUID.randomUUID(), A,
+				GameAction.DeathCause.FALL, Optional.empty(), GameAction.DeathOrigin.NATURAL, java.util.Set.of(A, B));
+		GameService.ActionResult result = service.execute(death, DecisionContext.usingCurrentSettings(initial), ACTOR);
+		assertTrue(result.committed());
+		assertEquals(1, applied.size());
+		assertInstanceOf(PlannedEffect.ForcePartnerDeath.class, applied.getFirst());
+		assertEquals(applied, service.lastCriticalAction().orElseThrow().effects());
+		assertTrue(auditEntries.getFirst().actionType().contains(":victim=" + A));
+		assertTrue(auditEntries.getFirst().actionType().contains(":partner=" + B));
+		assertTrue(auditEntries.getFirst().actionType().contains(":cause=FALL:penalty=20:balance=100->80"));
+		assertEquals(1, auditEntries.getFirst().revision());
+		assertNotNull(auditEntries.getFirst().actionId());
+	}
+
+	@Test
+	void recoveredDeathRetainsEffectMetadataWithoutReplayingIt() {
+		SessionSettings settings = SessionSettings.fromSeconds(4, 10, 4, 2, 1, false,
+				EliminationPolicy.STATUS_ONLY, RoleKind.BOOGEYMAN);
+		GameState initial = GameState.create(0, SessionPhase.ACTIVE, 1, settings,
+				List.of(new Duo(DUO, A, B, 100)));
+		FakeStore store = new FakeStore();
+		int[] applied = {0};
+		EffectSink sink = new EffectSink() {
+			@Override public void apply(GameAction action, GameState before, GameState committed) { }
+			@Override public void apply(GameAction action, GameState before, GameState committed,
+					List<PlannedEffect> plannedEffects) { applied[0]++; }
+		};
+		GameService service = service(initial, store, sink, AuditSink.noop());
+		store.failure = new StateStore.Uncertain("commit outcome uncertain", Optional.empty());
+		GameAction.PlayerDied death = new GameAction.PlayerDied(UUID.randomUUID(), A,
+				GameAction.DeathCause.FALL, Optional.empty(), GameAction.DeathOrigin.NATURAL, java.util.Set.of(B));
+		service.execute(death, DecisionContext.usingCurrentSettings(initial), ACTOR);
+		GameState candidate = service.pendingCandidate().orElseThrow();
+		assertEquals(0, applied[0]);
+		store.failure = null;
+		store.loadResult = new StateStore.Loaded(candidate, false, Optional.empty(), Optional.empty());
+		assertEquals(GameService.RetryStatus.CONFIRMED, service.retrySave().status());
+		assertEquals(0, applied[0]);
+		assertEquals(1, service.lastCriticalAction().orElseThrow().effects().size());
+	}
+
+	@Test
+	void postCommitDeathEffectFailureKeepsPenaltyCommittedAndReportsWarning() {
+		SessionSettings settings = SessionSettings.fromSeconds(4, 10, 4, 2, 1, false,
+				EliminationPolicy.STATUS_ONLY, RoleKind.BOOGEYMAN);
+		GameState initial = GameState.create(0, SessionPhase.ACTIVE, 1, settings,
+				List.of(new Duo(DUO, A, B, 100)));
+		FakeStore store = new FakeStore();
+		EffectSink failingDeathEffect = new EffectSink() {
+			@Override public void apply(GameAction action, GameState before, GameState committed) { }
+			@Override public void apply(GameAction action, GameState before, GameState committed,
+					List<PlannedEffect> plannedEffects) {
+				throw new IllegalStateException("injected effect failure");
+			}
+		};
+		GameService service = service(initial, store, failingDeathEffect, AuditSink.noop());
+		GameAction.PlayerDied death = new GameAction.PlayerDied(UUID.randomUUID(), A,
+				GameAction.DeathCause.FALL, Optional.empty(), GameAction.DeathOrigin.NATURAL, java.util.Set.of(A, B));
+
+		GameService.ActionResult result = service.execute(death, DecisionContext.usingCurrentSettings(initial), ACTOR);
+
+		assertTrue(result.committed());
+		assertEquals(1, store.commits);
+		assertEquals(80, service.state().duos().get(DUO).remainingTicks());
+		assertTrue(result.warning().orElseThrow().contains("effect failed"));
+		assertFalse(service.isFaulted());
+	}
+
+	@Test
 	void lifeTierCrossingTickCommitsCandidateBeforePublishing() {
 		SessionSettings settings = SessionSettings.fromSeconds(4, 10, 4, 2, 1, false,
 				EliminationPolicy.STATUS_ONLY, RoleKind.BOOGEYMAN);
