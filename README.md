@@ -18,9 +18,19 @@ JUnit tests live under `src/test/java`, mirroring the production package layout.
 
 The dedicated development server uses `run/` as its working directory. Its disposable world is `run/world`, its local configuration is `run/server.properties`, and logs are under `run/logs/`. The dev server is offline mode and bound to `127.0.0.1`; do not put production worlds or credentials there. Start it with `./gradlew runServer`, then stop it with `stop` in the server console.
 
+On first server startup, SessionCore copies its validated defaults to `run/config/sessioncore/config.json`. For production, the same config is created under the server's `config/sessioncore/` directory. The file is strict: unknown fields, unsupported schema versions, enum values and invalid numeric settings stop SessionCore initialization and are reported with a field path. Existing invalid files are preserved for correction.
+
 The existing client configurations launch Alice and Bob in separate directories with `./gradlew runClient1` and `./gradlew runClient2`. Connect both to `localhost:25565` while the development server is running. Their client logs are under `run/client1/logs/` and `run/client2/logs/`.
 
-No architecture import check is configured yet: there are no domain or application packages to check. Add that check when those boundaries are introduced, so it enforces real dependencies rather than passing vacuously.
+Persistent game state is world-relative: `<world>/sessioncore/state.json`, with a last-known-good `state.json.bak` and same-directory `state.json.tmp`. State commits force file contents and require an atomic rename; the store never falls back to a non-atomic replacement. Directory sync is attempted after renames. Filesystem/provider support varies, so a failed sync or ambiguous move is reported as uncertain and must not be treated as committed. These files are independent of Minecraft's player/chunk saves: atomic rename does not make the game world and SessionCore state one transaction, and no filesystem API can promise survival of every hardware or power failure. A missing state with backup/temp files is a recovery case, not a new game; the store does not restore backups automatically.
+
+Critical game actions pass through a server-thread-confined `GameService`. It persists each accepted revision before publishing it or calling effect sinks. Storage failure retains the exact candidate and faults further mutations; effect or audit failures are reported after commit without rolling state back. The world-scoped JSONL audit log is `<world>/sessioncore/audit.jsonl` and records IDs, revisions, outcomes, and before/after state.
+
+At startup, SessionCore creates an IDLE state only when the world has no state or recovery artifacts. Invalid configuration or state blocks gameplay and reports a diagnostic; valid backups are reported by revision and never restored automatically. A saved ACTIVE session is committed as PAUSED with the same roster and balances before service starts. Dirty snapshots are checkpointed on a monotonic timer (60 seconds by default) and at clean shutdown. Storage faults freeze mutations; retry first checks uncertain disk outcomes and never replays effects.
+
+Producer commands require OP level 2 or higher; the server console is allowed. Use `/session status`, `/session start`, `/session pause`, `/session resume`, `/session end`, and `/session retry-save`. Pair two online players with `/duo pair <playerA> <playerB>`, or set their initial balance with `/duo pair <playerA> <playerB> <seconds>`. Status and action replies are private. Player names are resolved through Minecraft's online player selector, so arbitrary names never create profiles. Clock progression, tasks, roles, and death effects are not implemented yet.
+
+The package boundaries follow the dependency direction in `docs/sessioncore_architecture_v2.md`: Fabric, persistence, configuration, and audit adapters depend inward on application/domain types; application depends on domain and its own ports. An automated source-import boundary check is not configured yet.
 
 ## License
 

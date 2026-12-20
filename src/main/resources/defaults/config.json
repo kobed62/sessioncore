@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "gameplay": {
+    "initialSeconds": 86400,
+    "maxSeconds": 604800,
+    "greenAboveSeconds": 57600,
+    "yellowAboveSeconds": 28800,
+    "deathPenaltySeconds": 3600,
+    "tickOfflineDuos": false,
+    "eliminationPolicy": "STATUS_ONLY",
+    "roleKind": "BOOGEYMAN"
+  },
+  "presentation": {
+    "hud": "ACTION_BAR",
+    "useScoreboardTeams": true
+  },
+  "storage": {
+    "checkpointSeconds": 60
+  }
+}

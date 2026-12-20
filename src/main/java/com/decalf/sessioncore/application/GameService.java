@@ -1,0 +1,304 @@
+package com.decalf.sessioncore.application;
+
+import com.decalf.sessioncore.domain.DecisionContext;
+import com.decalf.sessioncore.domain.GameAction;
+import com.decalf.sessioncore.domain.GameEngine;
+import com.decalf.sessioncore.domain.GameState;
+import com.decalf.sessioncore.domain.SessionPhase;
+import com.decalf.sessioncore.domain.Transition;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+
+/** Server-thread-confined application boundary for decisions, persistence and post-commit effects. */
+public final class GameService {
+	private final GameEngine engine;
+	private final StateStore store;
+	private final EffectSink effects;
+	private final AuditSink audit;
+	private final ThreadAccess threadAccess;
+	private final Clock clock;
+	private GameState committedState;
+	private GameState visibleState;
+	private GameState pendingCandidate;
+	private RuntimeFault fault = RuntimeFault.NONE;
+	private CriticalAction lastCriticalAction;
+	private PendingAction pendingAction;
+
+	public GameService(GameState initialState, GameEngine engine, StateStore store, EffectSink effects,
+			AuditSink audit, ThreadAccess threadAccess) {
+		this(initialState, engine, store, effects, audit, threadAccess, Clock.systemUTC());
+	}
+
+	GameService(GameState initialState, GameEngine engine, StateStore store, EffectSink effects,
+			AuditSink audit, ThreadAccess threadAccess, Clock clock) {
+		this.committedState = Objects.requireNonNull(initialState, "initialState");
+		this.visibleState = initialState;
+		this.engine = Objects.requireNonNull(engine, "engine");
+		this.store = Objects.requireNonNull(store, "store");
+		this.effects = Objects.requireNonNull(effects, "effects");
+		this.audit = Objects.requireNonNull(audit, "audit");
+		this.threadAccess = Objects.requireNonNull(threadAccess, "threadAccess");
+		this.clock = Objects.requireNonNull(clock, "clock");
+	}
+
+	public GameState state() {
+		assertServerThread();
+		return visibleState;
+	}
+
+	public GameState committedState() {
+		assertServerThread();
+		return committedState;
+	}
+
+	public boolean isDirty() {
+		assertServerThread();
+		return !visibleState.equals(committedState);
+	}
+
+	public boolean isFaulted() {
+		assertServerThread();
+		return fault != RuntimeFault.NONE;
+	}
+
+	public RuntimeFault fault() {
+		assertServerThread();
+		return fault;
+	}
+
+	public Optional<GameState> pendingCandidate() {
+		assertServerThread();
+		return Optional.ofNullable(pendingCandidate);
+	}
+
+	public Optional<CriticalAction> lastCriticalAction() {
+		assertServerThread();
+		return Optional.ofNullable(lastCriticalAction);
+	}
+
+	/** Apply a noncritical immutable snapshot without advancing the critical revision. */
+	public void updateDirty(GameState dirtyState) {
+		assertServerThread();
+		ensureHealthy();
+		Objects.requireNonNull(dirtyState, "dirtyState");
+		if (dirtyState.revision() != committedState.revision()) {
+			throw new IllegalArgumentException("Dirty state must retain the committed revision");
+		}
+		visibleState = dirtyState;
+	}
+
+	public ActionResult execute(GameAction action, DecisionContext context, UUID actorId) {
+		assertServerThread();
+		Objects.requireNonNull(action, "action");
+		Objects.requireNonNull(context, "context");
+		if (fault != RuntimeFault.NONE) {
+			return ActionResult.blocked(visibleState, "Runtime is faulted: " + fault);
+		}
+		GameState before = visibleState;
+		Transition transition = engine.apply(before, action, context);
+		if (!transition.requiresCommit()) {
+			return new ActionResult(transition.outcome(), visibleState, Optional.empty(), transition.message(), false, false, Optional.empty());
+		}
+		GameState candidate = transition.state();
+		long expectedRevision;
+		try {
+			expectedRevision = Math.incrementExact(committedState.revision());
+		} catch (ArithmeticException overflow) {
+			return new ActionResult(Transition.Outcome.REJECTED, visibleState, Optional.empty(),
+					"Committed revision cannot be incremented", false, false, Optional.empty());
+		}
+		if (candidate.revision() != expectedRevision) {
+			return new ActionResult(Transition.Outcome.REJECTED, visibleState, Optional.empty(),
+					"Critical transition must advance the committed revision exactly once", false, false, Optional.empty());
+		}
+
+		StateStore.CommitResult save = store.commit(candidate);
+		if (save instanceof StateStore.Confirmed confirmed && !confirmed.state().equals(candidate)) {
+			pendingCandidate = candidate;
+			fault = RuntimeFault.STORAGE_UNCERTAIN;
+			return new ActionResult(Transition.Outcome.ACCEPTED, visibleState, Optional.of(candidate),
+					"Store confirmed a different state; runtime faulted with disk outcome uncertain", false, true, Optional.empty());
+		}
+		if (save instanceof StateStore.Confirmed) {
+			committedState = candidate;
+			visibleState = candidate;
+			pendingCandidate = null;
+			CriticalAction metadata = new CriticalAction(UUID.randomUUID(), action, actorId,
+					candidate.revision(), clock.instant());
+			lastCriticalAction = metadata;
+			pendingAction = null;
+			Optional<String> warning = Optional.empty();
+			try {
+				effects.apply(action, before, candidate);
+			} catch (RuntimeException effectFailure) {
+				warning = Optional.of("State committed; effect failed: " + safeMessage(effectFailure));
+			}
+			try {
+				audit.append(new AuditSink.AuditEntry(metadata.timestamp(), metadata.actionId(),
+						action.getClass().getSimpleName(), actorId, candidate.revision(), before, candidate,
+						"ACCEPTED"));
+			} catch (Exception auditFailure) {
+				warning = Optional.of(appendWarning(warning, "State committed; audit append failed: " + safeMessage(auditFailure)));
+			}
+			return new ActionResult(Transition.Outcome.ACCEPTED, candidate, Optional.empty(),
+					transition.message(), true, false, warning);
+		}
+
+		pendingCandidate = candidate;
+		pendingAction = new PendingAction(UUID.randomUUID(), action, actorId, before, candidate, clock.instant());
+		fault = save instanceof StateStore.Uncertain ? RuntimeFault.STORAGE_UNCERTAIN : RuntimeFault.STORAGE_FAILED;
+		String reason = save instanceof StateStore.Uncommitted uncommitted ? uncommitted.reason()
+				: ((StateStore.Uncertain) save).reason();
+		return new ActionResult(Transition.Outcome.ACCEPTED, visibleState, Optional.of(candidate),
+				"Candidate retained; runtime faulted: " + reason, false, true, Optional.empty());
+	}
+
+	/** Persist a dirty noncritical snapshot as a new revision. Unchanged snapshots never write. */
+	public CheckpointResult checkpoint() {
+		assertServerThread();
+		if (fault != RuntimeFault.NONE) return new CheckpointResult(false, true, "Runtime is faulted: " + fault);
+		if (!isDirty()) return new CheckpointResult(false, false, "State is clean");
+		GameState candidate;
+		try {
+			candidate = new GameState(Math.incrementExact(committedState.revision()), visibleState.phase(),
+					visibleState.sessionNumber(), visibleState.settings(), visibleState.duos());
+		} catch (RuntimeException invalid) {
+			fault = RuntimeFault.STORAGE_FAILED;
+			pendingCandidate = visibleState;
+			return new CheckpointResult(false, true, "Dirty snapshot cannot be checkpointed: " + invalid.getClass().getSimpleName());
+		}
+		StateStore.CommitResult result = store.commit(candidate);
+		if (result instanceof StateStore.Confirmed confirmed && confirmed.state().equals(candidate)) {
+			committedState = candidate;
+			visibleState = candidate;
+			return new CheckpointResult(true, false, "Checkpoint committed");
+		}
+		pendingCandidate = candidate;
+		fault = result instanceof StateStore.Uncertain ? RuntimeFault.STORAGE_UNCERTAIN : RuntimeFault.STORAGE_FAILED;
+		String reason = result instanceof StateStore.Uncommitted noCommit ? noCommit.reason()
+				: result instanceof StateStore.Uncertain uncertain ? uncertain.reason() : "Store confirmed a different state";
+		return new CheckpointResult(false, true, "Checkpoint candidate retained: " + reason);
+	}
+
+	/** Retry storage without replaying effects. An uncertain result is inspected before another write. */
+	public RetryResult retrySave() {
+		assertServerThread();
+		if (fault == RuntimeFault.NONE) return new RetryResult(RetryStatus.NOTHING_TO_RETRY, "Runtime has no storage fault");
+		if (pendingCandidate == null) return new RetryResult(RetryStatus.BLOCKED, "Fault has no retained candidate");
+		GameState candidate = pendingCandidate;
+		if (fault == RuntimeFault.STORAGE_UNCERTAIN) {
+			StateStore.LoadResult observed = store.load();
+			if (observed instanceof StateStore.Loaded loaded && loaded.state().equals(candidate)) {
+				return confirmRecoveredCandidate(candidate);
+			}
+			if (!(observed instanceof StateStore.Missing)
+					&& !(observed instanceof StateStore.Loaded loaded && loaded.state().equals(committedState))) {
+				return new RetryResult(RetryStatus.BLOCKED, "Disk state is not a known prior or candidate revision; operator recovery is required");
+			}
+		}
+		StateStore.CommitResult result = store.commit(candidate);
+		if (result instanceof StateStore.Confirmed confirmed && confirmed.state().equals(candidate)) {
+			return confirmRecoveredCandidate(candidate);
+		}
+		fault = result instanceof StateStore.Uncertain ? RuntimeFault.STORAGE_UNCERTAIN : RuntimeFault.STORAGE_FAILED;
+		return new RetryResult(RetryStatus.FAILED, result instanceof StateStore.Uncommitted noCommit
+				? noCommit.reason() : result instanceof StateStore.Uncertain uncertain ? uncertain.reason()
+				: "Store confirmed a different state");
+	}
+
+	private RetryResult confirmRecoveredCandidate(GameState candidate) {
+		PendingAction original = pendingAction;
+		if (original != null && candidate.phase() == SessionPhase.ACTIVE) {
+			GameState paused;
+			try {
+				paused = new GameState(Math.incrementExact(candidate.revision()),
+						SessionPhase.PAUSED, candidate.sessionNumber(),
+						candidate.settings(), candidate.duos());
+			} catch (RuntimeException invalid) {
+				fault = RuntimeFault.STORAGE_FAILED;
+				return new RetryResult(RetryStatus.FAILED, "Could not construct PAUSED recovery state");
+			}
+			StateStore.CommitResult pauseSave = store.commit(paused);
+			if (!(pauseSave instanceof StateStore.Confirmed confirmed) || !confirmed.state().equals(paused)) {
+				pendingCandidate = paused;
+				fault = pauseSave instanceof StateStore.Uncertain ? RuntimeFault.STORAGE_UNCERTAIN : RuntimeFault.STORAGE_FAILED;
+				String reason = pauseSave instanceof StateStore.Uncommitted noCommit ? noCommit.reason()
+						: pauseSave instanceof StateStore.Uncertain uncertain ? uncertain.reason()
+						: "Store confirmed a different state";
+				return new RetryResult(RetryStatus.FAILED, "Candidate confirmed but PAUSED recovery commit failed: " + reason);
+			}
+			candidate = paused;
+		}
+		committedState = candidate;
+		visibleState = candidate;
+		pendingCandidate = null;
+		pendingAction = null;
+		fault = RuntimeFault.NONE;
+		if (original != null) {
+			CriticalAction metadata = new CriticalAction(original.actionId(), original.action(), original.actorId(),
+					candidate.revision(), original.timestamp());
+			lastCriticalAction = metadata;
+			try {
+				audit.append(new AuditSink.AuditEntry(original.timestamp(), original.actionId(),
+						original.action().getClass().getSimpleName(), original.actorId(), candidate.revision(),
+						original.before(), candidate, "ACCEPTED_RECOVERED_NO_EFFECT_REPLAY"));
+			} catch (Exception auditFailure) {
+				return new RetryResult(RetryStatus.CONFIRMED,
+						"Retained candidate confirmed; effects were not replayed; audit append failed: "
+								+ safeMessage(auditFailure));
+			}
+		}
+		return new RetryResult(RetryStatus.CONFIRMED, "Retained candidate confirmed; effects were not replayed");
+	}
+
+	/** Clean-stop checkpoint. It never writes while faulted and never writes an unchanged state. */
+	public CheckpointResult shutdownSave() {
+		assertServerThread();
+		if (fault != RuntimeFault.NONE) return new CheckpointResult(false, true, "Faulted state preserved without shutdown write");
+		return checkpoint();
+	}
+
+	private void ensureHealthy() {
+		if (fault != RuntimeFault.NONE) throw new IllegalStateException("Runtime is faulted: " + fault);
+	}
+
+	private void assertServerThread() {
+		if (!threadAccess.isCurrentThread()) throw new IllegalStateException("GameService must be accessed on the server thread");
+	}
+
+	private static String safeMessage(Throwable failure) {
+		return failure.getClass().getSimpleName();
+	}
+
+	private static String appendWarning(Optional<String> current, String next) {
+		return current.map(value -> value + "; " + next).orElse(next);
+	}
+
+	public enum RuntimeFault { NONE, STORAGE_FAILED, STORAGE_UNCERTAIN }
+	public enum RetryStatus { CONFIRMED, FAILED, BLOCKED, NOTHING_TO_RETRY }
+	public record RetryResult(RetryStatus status, String message) { }
+	public record CheckpointResult(boolean committed, boolean faulted, String message) { }
+	private record PendingAction(UUID actionId, GameAction action, UUID actorId, GameState before,
+			GameState candidate, Instant timestamp) { }
+
+	public record CriticalAction(UUID actionId, GameAction action, UUID actorId, long revision, Instant timestamp) { }
+
+	public record ActionResult(Transition.Outcome outcome, GameState state, Optional<GameState> pendingCandidate,
+			String message, boolean committed, boolean runtimeFaulted, Optional<String> warning) {
+		public ActionResult {
+			Objects.requireNonNull(outcome, "outcome");
+			Objects.requireNonNull(state, "state");
+			Objects.requireNonNull(pendingCandidate, "pendingCandidate");
+			Objects.requireNonNull(message, "message");
+			Objects.requireNonNull(warning, "warning");
+		}
+
+		private static ActionResult blocked(GameState state, String message) {
+			return new ActionResult(Transition.Outcome.REJECTED, state, Optional.empty(), message, false, true, Optional.empty());
+		}
+	}
+}
