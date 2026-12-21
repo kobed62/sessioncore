@@ -53,7 +53,7 @@ public final class SessionRules {
 				nextSessionNumber,
 				nextSettings,
 				state.duos(),
-				assignments, state.noticesByPlayer(), state.pendingPartnerDeaths()
+			assignments, state.noticesByPlayer(), state.pendingPartnerDeaths(), null
 		);
 		return Transition.accepted(started, "Session started with " + assignments.size() + " task assignment(s)", effects);
 	}
@@ -92,7 +92,7 @@ public final class SessionRules {
 
 		GameState changed = new GameState(
 				nextRevision, phase, state.sessionNumber(), state.settings(), state.duos(), state.taskAssignmentsByDuo(),
-				state.noticesByPlayer(), state.pendingPartnerDeaths()
+				state.noticesByPlayer(), state.pendingPartnerDeaths(), phase == SessionPhase.ENDED ? null : state.roleAssignment()
 		);
 		return Transition.accepted(changed, message);
 	}

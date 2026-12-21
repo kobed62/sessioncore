@@ -2,6 +2,7 @@ package com.decalf.sessioncore.application;
 
 import com.decalf.sessioncore.domain.GameEngine;
 import com.decalf.sessioncore.domain.GameState;
+import com.decalf.sessioncore.domain.EligibilityRules;
 import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.SessionSettings;
 
@@ -37,20 +38,25 @@ public final class GameServiceBootstrap {
 			}
 		}
 
-		if (initial.phase() == SessionPhase.ACTIVE) {
-			GameState paused;
+		EligibilityRules.Snapshot eligibility = EligibilityRules.reconcile(initial);
+		boolean shouldPause = initial.phase() == SessionPhase.ACTIVE;
+		boolean eligibilityChanged = !eligibility.assignments().equals(initial.taskAssignmentsByDuo())
+				|| !Objects.equals(eligibility.role(), initial.roleAssignment());
+		if (shouldPause || eligibilityChanged) {
+			GameState recovered;
 			try {
-				paused = new GameState(Math.incrementExact(initial.revision()), SessionPhase.PAUSED,
-						initial.sessionNumber(), initial.settings(), initial.duos(), initial.taskAssignmentsByDuo(),
-						initial.noticesByPlayer(), initial.pendingPartnerDeaths());
+				recovered = new GameState(Math.incrementExact(initial.revision()),
+						shouldPause ? SessionPhase.PAUSED : initial.phase(), initial.sessionNumber(), initial.settings(),
+						eligibility.duos(), eligibility.assignments(), initial.noticesByPlayer(), initial.pendingPartnerDeaths(),
+						eligibility.role());
 			} catch (RuntimeException invalid) {
-				return new Blocked("Could not construct safe PAUSED recovery state: " + invalid.getClass().getSimpleName(), backupRevision);
+				return new Blocked("Could not construct safe recovered state: " + invalid.getClass().getSimpleName(), backupRevision);
 			}
-			StateStore.CommitResult save = store.commit(paused);
-			if (!(save instanceof StateStore.Confirmed confirmed) || !confirmed.state().equals(paused)) {
-				return new Blocked("Could not commit PAUSED recovery state: " + describe(save), backupRevision);
+			StateStore.CommitResult save = store.commit(recovered);
+			if (!(save instanceof StateStore.Confirmed confirmed) || !confirmed.state().equals(recovered)) {
+				return new Blocked("Could not commit safe recovered state: " + describe(save), backupRevision);
 			}
-			initial = paused;
+			initial = recovered;
 		}
 		return new Ready(new GameService(initial, new GameEngine(), store, effects, audit, threadAccess), backupRevision);
 	}

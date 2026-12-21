@@ -4,7 +4,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import com.decalf.sessioncore.domain.task.TaskRules;
 
 public final class TimeRules {
 	public Transition adjust(GameState state, GameAction.AdjustTime action) {
@@ -40,11 +39,10 @@ public final class TimeRules {
 		}
 		Map<UUID, Duo> duos = new HashMap<>(state.duos());
 		duos.put(target.id(), new Duo(target.id(), target.playerA(), target.playerB(), afterTicks));
-		Map<UUID, com.decalf.sessioncore.domain.task.TaskAssignment> assignments = afterTicks == 0
-				? TaskRules.voidPendingAssignments(state.taskAssignmentsByDuo(), java.util.Set.of(target.id()))
-				: state.taskAssignmentsByDuo();
+		EligibilityRules.Snapshot eligibility = EligibilityRules.reconcile(state, state.phase(), duos,
+				state.taskAssignmentsByDuo());
 		GameState adjusted = new GameState(revision, state.phase(), state.sessionNumber(), state.settings(), duos,
-				assignments, state.noticesByPlayer(), state.pendingPartnerDeaths());
+				eligibility.assignments(), state.noticesByPlayer(), state.pendingPartnerDeaths(), eligibility.role());
 		LifeTier beforeTier = LifeTierRules.derive(beforeTicks, state.settings());
 		LifeTier afterTier = LifeTierRules.derive(afterTicks, state.settings());
 		String message = "Duo balance " + beforeTicks + " -> " + afterTicks + " ticks; tier " + beforeTier + " -> " + afterTier;

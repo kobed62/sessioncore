@@ -3,6 +3,7 @@ package com.decalf.sessioncore.domain.task;
 import com.decalf.sessioncore.domain.Duo;
 import com.decalf.sessioncore.domain.GameAction;
 import com.decalf.sessioncore.domain.GameState;
+import com.decalf.sessioncore.domain.EligibilityRules;
 import com.decalf.sessioncore.domain.LifeTier;
 import com.decalf.sessioncore.domain.LifeTierRules;
 import com.decalf.sessioncore.domain.PlannedEffect;
@@ -287,8 +288,9 @@ public final class TaskRules {
 
 	private static GameState withTasks(GameState state, long revision, SessionPhase phase, Map<UUID, Duo> duos,
 			Map<UUID, TaskAssignment> assignments) {
-		return new GameState(revision, phase, state.sessionNumber(), state.settings(), duos, assignments,
-				state.noticesByPlayer(), state.pendingPartnerDeaths());
+		EligibilityRules.Snapshot eligibility = EligibilityRules.reconcile(state, phase, duos, assignments);
+		return new GameState(revision, phase, state.sessionNumber(), state.settings(), eligibility.duos(), eligibility.assignments(),
+				state.noticesByPlayer(), state.pendingPartnerDeaths(), eligibility.role());
 	}
 
 	private static long stableHash(String input) {

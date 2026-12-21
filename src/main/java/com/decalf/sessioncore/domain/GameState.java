@@ -22,22 +22,29 @@ public record GameState(
 		Map<UUID, Duo> duos,
 		Map<UUID, TaskAssignment> taskAssignmentsByDuo,
 		Map<UUID, java.util.List<Notice>> noticesByPlayer,
-		Map<UUID, PendingPartnerDeath> pendingPartnerDeaths
+		Map<UUID, PendingPartnerDeath> pendingPartnerDeaths,
+		RoleAssignment roleAssignment
 ) {
 	public GameState(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
 			Map<UUID, Duo> duos) {
-		this(revision, phase, sessionNumber, settings, duos, Map.of(), Map.of(), Map.of());
+		this(revision, phase, sessionNumber, settings, duos, Map.of(), Map.of(), Map.of(), null);
 	}
 
 	public GameState(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
 			Map<UUID, Duo> duos, Map<UUID, java.util.List<Notice>> noticesByPlayer) {
-		this(revision, phase, sessionNumber, settings, duos, Map.of(), noticesByPlayer, Map.of());
+		this(revision, phase, sessionNumber, settings, duos, Map.of(), noticesByPlayer, Map.of(), null);
 	}
 
 	public GameState(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
 			Map<UUID, Duo> duos, Map<UUID, java.util.List<Notice>> noticesByPlayer,
 			Map<UUID, PendingPartnerDeath> pendingPartnerDeaths) {
-		this(revision, phase, sessionNumber, settings, duos, Map.of(), noticesByPlayer, pendingPartnerDeaths);
+		this(revision, phase, sessionNumber, settings, duos, Map.of(), noticesByPlayer, pendingPartnerDeaths, null);
+	}
+
+	public GameState(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
+			Map<UUID, Duo> duos, Map<UUID, TaskAssignment> taskAssignmentsByDuo,
+			Map<UUID, java.util.List<Notice>> noticesByPlayer, Map<UUID, PendingPartnerDeath> pendingPartnerDeaths) {
+		this(revision, phase, sessionNumber, settings, duos, taskAssignmentsByDuo, noticesByPlayer, pendingPartnerDeaths, null);
 	}
 
 	public GameState {
@@ -112,6 +119,19 @@ public record GameState(
 			if (copiedPendingDeaths.putIfAbsent(target, pending) != null) throw new IllegalArgumentException("Duplicate pending death target");
 		}
 		pendingPartnerDeaths = Map.copyOf(copiedPendingDeaths);
+		if (roleAssignment != null) {
+			if (phase != SessionPhase.ACTIVE && phase != SessionPhase.PAUSED) throw new IllegalArgumentException("Role assignment requires an active or paused session");
+			if (roleAssignment.sessionNumber() != sessionNumber) throw new IllegalArgumentException("Role assignment must belong to the current session");
+			for (UUID member : roleAssignment.memberIds()) {
+				boolean eligible = copiedDuos.values().stream().anyMatch(duo -> duo.remainingTicks() > 0 && (duo.playerA().equals(member) || duo.playerB().equals(member)));
+				if (!eligible) throw new IllegalArgumentException("Role members must belong to an eligible duo");
+			}
+			if (!roleAssignment.societyMemberIds().isEmpty()) {
+				long distinctSocietyDuos = roleAssignment.societyMemberIds().stream().map(member -> copiedDuos.values().stream()
+					.filter(duo -> duo.playerA().equals(member) || duo.playerB().equals(member)).findFirst().orElseThrow().id()).distinct().count();
+				if (distinctSocietyDuos != 2) throw new IllegalArgumentException("Secret Society members must come from different duos");
+			}
+		}
 	}
 
 	public static GameState empty(SessionSettings settings) {
@@ -151,6 +171,14 @@ public record GameState(
 			Collection<Duo> duos, Map<UUID, TaskAssignment> taskAssignmentsByDuo,
 			Map<UUID, java.util.List<Notice>> noticesByPlayer,
 			Map<UUID, PendingPartnerDeath> pendingPartnerDeaths) {
+		return create(revision, phase, sessionNumber, settings, duos, taskAssignmentsByDuo, noticesByPlayer,
+				pendingPartnerDeaths, null);
+	}
+
+	public static GameState create(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
+			Collection<Duo> duos, Map<UUID, TaskAssignment> taskAssignmentsByDuo,
+			Map<UUID, java.util.List<Notice>> noticesByPlayer,
+			Map<UUID, PendingPartnerDeath> pendingPartnerDeaths, RoleAssignment roleAssignment) {
 		Objects.requireNonNull(duos, "duos");
 		Map<UUID, Duo> duosById = new HashMap<>();
 		for (Duo duo : duos) {
@@ -158,6 +186,6 @@ public record GameState(
 			if (duosById.putIfAbsent(duo.id(), duo) != null) throw new IllegalArgumentException("Duo IDs must be unique");
 		}
 		return new GameState(revision, phase, sessionNumber, settings, duosById, taskAssignmentsByDuo,
-				noticesByPlayer, pendingPartnerDeaths);
+				noticesByPlayer, pendingPartnerDeaths, roleAssignment);
 	}
 }

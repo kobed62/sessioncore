@@ -34,33 +34,16 @@ loom {
 		}
 	}
 	runs {
-		client1 {
-			client()
-			ideConfigGenerated(true)
-			name = "Client 1 (Alice)"
-			programArgs "--username", "Alice"
-			runDir = "run/client1"
-		}
-		client2 {
-			client()
-			ideConfigGenerated(true)
-			name = "Client 2 (Bob)"
-			programArgs "--username", "Bob"
-			runDir = "run/client2"
-		}
-		client3 {
-			client()
-			ideConfigGenerated(true)
-			name = "Client 3 (Charlie)"
-			programArgs "--username", "Charlie"
-			runDir = "run/client3"
-		}
-		client4 {
-			client()
-			ideConfigGenerated(true)
-			name = "Client 4 (Dana)"
-			programArgs "--username", "Dana"
-			runDir = "run/client4"
+		def clientNames = ["Alice", "Bob", "Charlie", "Dana", "Test05", "Test06", "Test07", "Test08", "Test09"]
+		clientNames.eachWithIndex { username, index ->
+			def clientNumber = index + 1
+			create("client${clientNumber}") {
+				client()
+				ideConfigGenerated(true)
+				name = "Client ${clientNumber} (${username})"
+				programArgs "--username", username, "--quickPlayMultiplayer", "127.0.0.1:25565"
+				runDir = "run/client${clientNumber}"
+			}
 		}
 	}
 }

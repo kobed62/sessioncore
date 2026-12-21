@@ -183,6 +183,9 @@ class ConfigLoaderTest {
 	@Test
 	void rejectsUnsupportedPoliciesAndHudModes() throws IOException {
 		writeConfig(VALID_CONFIG.replace("\"eliminationPolicy\": \"STATUS_ONLY\"", "\"eliminationPolicy\": \"SPECTATOR\""));
+		assertEquals(EliminationPolicy.SPECTATOR, new ConfigLoader(configDirectory).load().gameplay().eliminationPolicy());
+
+		writeConfig(VALID_CONFIG.replace("\"eliminationPolicy\": \"STATUS_ONLY\"", "\"eliminationPolicy\": \"UNKNOWN\""));
 
 		ConfigLoadException policyFailure = assertThrows(
 				ConfigLoadException.class, () -> new ConfigLoader(configDirectory).load()

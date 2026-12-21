@@ -57,9 +57,7 @@ public final class DeathRules {
 		Map<UUID, PendingPartnerDeath> pendingDeaths = new HashMap<>(state.pendingPartnerDeaths());
 		PendingPartnerDeath pending = new PendingPartnerDeath(action.eventId(), duo.id(), action.victimId(), partnerId);
 		pendingDeaths.putIfAbsent(partnerId, pending);
-		Map<UUID, com.decalf.sessioncore.domain.task.TaskAssignment> assignments = remaining == 0
-				? TaskRules.voidPendingAssignments(state.taskAssignmentsByDuo(), java.util.Set.of(duo.id()))
-				: state.taskAssignmentsByDuo();
+		Map<UUID, com.decalf.sessioncore.domain.task.TaskAssignment> assignments = state.taskAssignmentsByDuo();
 		boolean taskCompleted = false;
 		if (attackerDuo != null) {
 			PvpKillUpdate taskUpdate = new TaskRules().applyPvpKill(state, duos, assignments, attackerDuo.id());
@@ -67,11 +65,13 @@ public final class DeathRules {
 			assignments = taskUpdate.assignments();
 			taskCompleted = taskUpdate.completed();
 		}
-		GameState settled = new GameState(nextRevision, state.phase(), state.sessionNumber(), state.settings(), duos,
-				assignments, notices, pendingDeaths);
-		List<PlannedEffect> effects = action.onlinePlayers().contains(partnerId)
-				? List.of(new PlannedEffect.ForcePartnerDeath(action.eventId(), duo.id(), action.victimId(), partnerId))
-				: List.of();
+		EligibilityRules.Snapshot eligibility = EligibilityRules.reconcile(state, state.phase(), duos, assignments);
+		GameState settled = new GameState(nextRevision, state.phase(), state.sessionNumber(), state.settings(), eligibility.duos(),
+				eligibility.assignments(), notices, pendingDeaths, eligibility.role());
+		List<PlannedEffect> effects = new java.util.ArrayList<>();
+		if (remaining == 0) effects.add(new PlannedEffect.EliminationLightning(action.eventId(), action.victimId()));
+		if (action.onlinePlayers().contains(partnerId))
+			effects.add(new PlannedEffect.ForcePartnerDeath(action.eventId(), duo.id(), action.victimId(), partnerId));
 		String message = "Death penalty " + (duo.remainingTicks() - remaining) + " ticks; duo balance "
 				+ duo.remainingTicks() + " -> " + remaining + " ticks"
 				+ (taskCompleted ? "; opposing duo task completed" : "");

@@ -7,8 +7,7 @@
     "yellowAboveSeconds": 28800,
     "deathPenaltySeconds": 3600,
     "tickOfflineDuos": false,
-    "eliminationPolicy": "STATUS_ONLY",
-    "roleKind": "BOOGEYMAN"
+    "eliminationPolicy": "SPECTATOR"
   },
   "presentation": {
     "hud": "ACTION_BAR",

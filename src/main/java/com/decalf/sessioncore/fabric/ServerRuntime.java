@@ -49,6 +49,7 @@ public final class ServerRuntime implements AutoCloseable {
 	private CheckpointCoordinator checkpoints;
 	private TaskBookDeliveryService taskBookDeliveryService;
 	private TaskPresentationCoordinator taskPresentationCoordinator;
+	private RoleRevealCoordinator roleRevealCoordinator;
 	private KeepInventoryPolicy keepInventoryPolicy;
 	private String startupDiagnostic;
 	private String lastDeathEffectOutcome = "none";
@@ -95,9 +96,11 @@ public final class ServerRuntime implements AutoCloseable {
 		taskBookDeliveryService = new TaskBookDeliveryService();
 		taskPresentationCoordinator = new TaskPresentationCoordinator(server,
 				new com.decalf.sessioncore.fabric.network.TaskPresentationSender(server));
+		roleRevealCoordinator = new RoleRevealCoordinator(server);
 		minecraftEffects = new MinecraftEffects(server, pendingNoticeAcknowledgements::addLast,
 				this::queueOnlineNoticeDelivery, this::queueTaskProjection,
-				() -> keepInventoryPolicy.enforce("before soulmate death"), taskPresentationCoordinator::observeCommitted);
+				() -> keepInventoryPolicy.enforce("before soulmate death"), taskPresentationCoordinator::observeCommitted,
+				assignment -> roleRevealCoordinator.begin(assignment, serverTick), roleRevealCoordinator::cancel);
 		JsonStateStore store = new JsonStateStore(worldRoot);
 		GameServiceBootstrap.Result startup = GameServiceBootstrap.start(store, configSnapshot.gameplay(),
 				minecraftEffects, new JsonlAuditSink(worldRoot), server::isSameThread);
@@ -126,6 +129,7 @@ public final class ServerRuntime implements AutoCloseable {
 				reconcilePendingPartnerDeaths();
 			}
 			for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+				minecraftEffects.reconcileEliminationMode(player, gameService.state());
 				pendingNoticeDeliveries.add(player.getUUID());
 				queueTaskReconciliation(player.getUUID());
 			}
@@ -230,6 +234,7 @@ public final class ServerRuntime implements AutoCloseable {
 						queuePostAnimationBook(release.playerId(), release.assignmentId(), release.committedRevision());
 					}
 				}
+				if (roleRevealCoordinator != null) roleRevealCoordinator.tick(serverTick);
 			}
 			if (checkpoints != null) {
 				GameService.CheckpointResult result = checkpoints.onTick(System.nanoTime());
@@ -270,6 +275,10 @@ public final class ServerRuntime implements AutoCloseable {
 		onlinePlayers.playerJoined(Objects.requireNonNull(playerId, "playerId"));
 		if (gameService != null) {
 			hudController.reconcile(server, gameService, true);
+			if (minecraftEffects != null && !gameService.isFaulted()) {
+				ServerPlayer player = server.getPlayerList().getPlayer(playerId);
+				if (player != null) minecraftEffects.reconcileEliminationMode(player, gameService.state());
+			}
 			pendingNoticeDeliveries.add(playerId);
 			queueTaskReconciliation(playerId);
 			if (keepInventoryPolicy.enforce("player join")) reconcilePendingPartnerDeath(playerId);
@@ -291,6 +300,7 @@ public final class ServerRuntime implements AutoCloseable {
 		taskProjectionRetryAt.remove(playerId);
 		pendingBookPrompts.removeIf(prompt -> prompt.playerId().equals(playerId));
 		if (taskPresentationCoordinator != null) taskPresentationCoordinator.playerDisconnected(playerId);
+		if (roleRevealCoordinator != null) roleRevealCoordinator.playerDisconnected(playerId);
 		hudController.remove(playerId);
 	}
 
@@ -298,6 +308,8 @@ public final class ServerRuntime implements AutoCloseable {
 		assertServerThread();
 		if (gameService != null) {
 			hudController.reconcile(server, gameService, true);
+			if (!gameService.isFaulted() && minecraftEffects != null)
+				minecraftEffects.reconcileEliminationMode(player, gameService.state());
 			pendingNoticeDeliveries.add(player.getUUID());
 			queueTaskReconciliation(player.getUUID());
 			if (!gameService.isFaulted()) {
@@ -702,6 +714,8 @@ public final class ServerRuntime implements AutoCloseable {
 		pendingBookPrompts.clear();
 		if (taskPresentationCoordinator != null) taskPresentationCoordinator.clear();
 		taskPresentationCoordinator = null;
+		if (roleRevealCoordinator != null) roleRevealCoordinator.clear();
+		roleRevealCoordinator = null;
 		taskBookDeliveryService = null;
 		keepInventoryPolicy = null;
 		sharedHealth.clear();

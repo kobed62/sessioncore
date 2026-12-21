@@ -6,6 +6,7 @@ import com.decalf.sessioncore.domain.GameState;
 import com.decalf.sessioncore.domain.Notice;
 import com.decalf.sessioncore.domain.PendingPartnerDeath;
 import com.decalf.sessioncore.domain.RoleKind;
+import com.decalf.sessioncore.domain.RoleAssignment;
 import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.SessionSettings;
 import com.decalf.sessioncore.domain.task.TaskAssignment;
@@ -31,7 +32,7 @@ import java.util.Set;
 import java.util.UUID;
 
 public final class StateCodec {
-	public static final int SCHEMA_VERSION = 4;
+	public static final int SCHEMA_VERSION = 5;
 
 	public String encode(GameState state) {
 		if (state == null) {
@@ -73,6 +74,24 @@ public final class StateCodec {
 					.sorted(Comparator.comparing(marker -> marker.targetId().toString()))
 					.forEach(marker -> writePendingDeath(writer, marker));
 			writer.endArray();
+			writer.name("roleAssignment");
+			if (state.roleAssignment() == null) writer.nullValue();
+			else {
+				RoleAssignment role = state.roleAssignment();
+				writer.beginObject();
+				writer.name("id").value(role.id().toString());
+				writer.name("sessionNumber").value(role.sessionNumber());
+				if (role.boogeymanId() == null) writer.name("boogeymanId").nullValue();
+				else writer.name("boogeymanId").value(role.boogeymanId().toString());
+				writer.name("societyMembers").beginArray();
+				role.societyMemberIds().stream().sorted(Comparator.comparing(UUID::toString)).forEach(member -> { try { writer.value(member.toString()); } catch (IOException e) { throw new IllegalStateException(e); } });
+				writer.endArray();
+				writer.name("participants").beginArray();
+				role.participantIds().stream().sorted(Comparator.comparing(UUID::toString)).forEach(member -> { try { writer.value(member.toString()); } catch (IOException e) { throw new IllegalStateException(e); } });
+				writer.endArray();
+				writer.name("societyCodeword").value(role.societyCodeword());
+				writer.endObject();
+			}
 			writer.endObject();
 			writer.flush();
 		} catch (IOException failure) {
@@ -215,6 +234,8 @@ public final class StateCodec {
 		Map<UUID, List<Notice>> notices = null;
 		Map<UUID, PendingPartnerDeath> pendingDeaths = null;
 		Map<UUID, TaskAssignment> taskAssignments = null;
+		RoleAssignment role = null;
+		boolean roleFieldSeen = false;
 		while (reader.hasNext()) {
 			String name = nextField(reader, fields, "$");
 			switch (name) {
@@ -225,13 +246,14 @@ public final class StateCodec {
 				case "roundSettings" -> settings = readSettings(reader);
 				case "duos" -> duos = readDuos(reader);
 				case "taskAssignments" -> taskAssignments = readTaskAssignments(reader);
+				case "roleAssignment" -> { roleFieldSeen = true; role = readRoleAssignment(reader); }
 				case "noticesByPlayer" -> notices = readNotices(reader);
 				case "pendingPartnerDeaths" -> pendingDeaths = readPendingDeaths(reader);
 				default -> throw invalid(name, "unknown field");
 			}
 		}
 		reader.endObject();
-		if (schemaVersion != 1 && schemaVersion != 2 && schemaVersion != 3 && schemaVersion != SCHEMA_VERSION) {
+		if (schemaVersion != 1 && schemaVersion != 2 && schemaVersion != 3 && schemaVersion != 4 && schemaVersion != SCHEMA_VERSION) {
 			throw new StateCodecException(
 					StateCodecException.Kind.UNSUPPORTED_SCHEMA,
 					"schemaVersion",
@@ -241,11 +263,12 @@ public final class StateCodec {
 		requireFields(fields, Set.of("schemaVersion", "revision", "phase", "sessionNumber", "roundSettings", "duos"), "$");
 		if (schemaVersion >= 2 && notices == null) throw invalid("noticesByPlayer", "missing required field");
 		if (schemaVersion >= 3 && pendingDeaths == null) throw invalid("pendingPartnerDeaths", "missing required field");
-		if (schemaVersion == SCHEMA_VERSION && taskAssignments == null) throw invalid("taskAssignments", "missing required field");
+		if (schemaVersion >= 4 && taskAssignments == null) throw invalid("taskAssignments", "missing required field");
+		if (schemaVersion == SCHEMA_VERSION && !roleFieldSeen) throw invalid("roleAssignment", "missing required field");
 		try {
 			return GameState.create(revision, phase, sessionNumber, settings, duos,
 					taskAssignments == null ? Map.of() : taskAssignments,
-					notices == null ? Map.of() : notices, pendingDeaths == null ? Map.of() : pendingDeaths);
+					notices == null ? Map.of() : notices, pendingDeaths == null ? Map.of() : pendingDeaths, role);
 		} catch (IllegalArgumentException | NullPointerException failure) {
 			throw new StateCodecException(
 					StateCodecException.Kind.INVALID_STATE,
@@ -299,6 +322,65 @@ public final class StateCodec {
 		}
 		reader.endArray();
 		return Map.copyOf(assignments);
+	}
+
+	private RoleAssignment readRoleAssignment(JsonReader reader) throws IOException {
+		if (reader.peek() == JsonToken.NULL) { reader.nextNull(); return null; }
+		String path = "roleAssignment";
+		requireToken(reader, JsonToken.BEGIN_OBJECT, path, "expected an object or null");
+		reader.beginObject();
+		Set<String> fields = new HashSet<>();
+		UUID id = null;
+		Integer session = null;
+		RoleKind kind = null;
+		List<String> memberStrings = null;
+		String codeword = null;
+		String boogeymanString = null;
+		List<String> societyStrings = null;
+		List<String> participantStrings = null;
+		String societyCodeword = null;
+		while (reader.hasNext()) {
+			String name = nextField(reader, fields, path);
+			switch (name) {
+				case "id" -> id = readUuid(reader, path + ".id");
+				case "sessionNumber" -> session = readInt(reader, path + ".sessionNumber");
+				case "kind" -> kind = readEnum(reader, path + ".kind", RoleKind.class);
+				case "members" -> memberStrings = readStringArray(reader, path + ".members");
+				case "privateCodeword" -> codeword = readString(reader, path + ".privateCodeword");
+				case "boogeymanId" -> boogeymanString = reader.peek() == JsonToken.NULL ? readNull(reader) : readString(reader, path + ".boogeymanId");
+				case "societyMembers" -> societyStrings = readStringArray(reader, path + ".societyMembers");
+				case "participants" -> participantStrings = readStringArray(reader, path + ".participants");
+				case "societyCodeword" -> societyCodeword = readString(reader, path + ".societyCodeword");
+				default -> throw invalid(path + "." + name, "unknown field");
+			}
+		}
+		reader.endObject();
+		try {
+			if (fields.contains("kind")) {
+				requireFields(fields, Set.of("id", "sessionNumber", "kind", "members", "privateCodeword"), path);
+				Set<UUID> members = parseUuidSet(memberStrings, path + ".members");
+				Set<UUID> participants = members;
+				return kind == RoleKind.BOOGEYMAN
+						? new RoleAssignment(id, session, members.iterator().next(), Set.of(), participants, "")
+						: new RoleAssignment(id, session, null, members, participants, codeword);
+			}
+			requireFields(fields, Set.of("id", "sessionNumber", "boogeymanId", "societyMembers", "participants", "societyCodeword"), path);
+			return new RoleAssignment(id, session, boogeymanString == null ? null : UUID.fromString(boogeymanString),
+					parseUuidSet(societyStrings, path + ".societyMembers"), parseUuidSet(participantStrings, path + ".participants"), societyCodeword);
+		} catch (IllegalArgumentException | NullPointerException failure) {
+			throw new StateCodecException(StateCodecException.Kind.INVALID_STATE, path, "Invalid role assignment: " + failure.getMessage(), failure);
+		}
+	}
+
+	private static String readNull(JsonReader reader) throws IOException {
+		reader.nextNull();
+		return null;
+	}
+
+	private Set<UUID> parseUuidSet(List<String> values, String path) {
+		return values.stream().map(value -> {
+			try { return UUID.fromString(value); } catch (IllegalArgumentException failure) { throw invalid(path, "invalid UUID"); }
+		}).collect(java.util.stream.Collectors.toSet());
 	}
 
 	private TaskDefinition readTaskDefinition(JsonReader reader, String path) throws IOException {

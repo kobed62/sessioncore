@@ -45,7 +45,7 @@ public record SessionSettings(
 	public static SessionSettings defaults() {
 		return fromSeconds(
 				86_400, 604_800, 57_600, 28_800, 3_600, false,
-				EliminationPolicy.STATUS_ONLY, RoleKind.BOOGEYMAN
+				EliminationPolicy.SPECTATOR, RoleKind.BOOGEYMAN
 		);
 	}
 

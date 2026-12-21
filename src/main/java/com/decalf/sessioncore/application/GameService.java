@@ -10,6 +10,7 @@ import com.decalf.sessioncore.domain.LifeTierRules;
 import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.Transition;
 import com.decalf.sessioncore.domain.PlannedEffect;
+import com.decalf.sessioncore.domain.RoleAssignment;
 import com.decalf.sessioncore.domain.task.TaskAssignment;
 
 import java.time.Clock;
@@ -189,7 +190,7 @@ public final class GameService {
 					? visibleState.revision() : Math.incrementExact(committedState.revision());
 			candidate = new GameState(checkpointRevision, visibleState.phase(), visibleState.sessionNumber(),
 					visibleState.settings(), visibleState.duos(), visibleState.taskAssignmentsByDuo(),
-					visibleState.noticesByPlayer(), visibleState.pendingPartnerDeaths());
+					visibleState.noticesByPlayer(), visibleState.pendingPartnerDeaths(), visibleState.roleAssignment());
 		} catch (RuntimeException invalid) {
 			fault = RuntimeFault.STORAGE_FAILED;
 			pendingCandidate = visibleState;
@@ -242,7 +243,7 @@ public final class GameService {
 				paused = new GameState(Math.incrementExact(candidate.revision()),
 						SessionPhase.PAUSED, candidate.sessionNumber(),
 						candidate.settings(), candidate.duos(), candidate.taskAssignmentsByDuo(),
-						candidate.noticesByPlayer(), candidate.pendingPartnerDeaths());
+						candidate.noticesByPlayer(), candidate.pendingPartnerDeaths(), candidate.roleAssignment());
 			} catch (RuntimeException invalid) {
 				fault = RuntimeFault.STORAGE_FAILED;
 				return new RetryResult(RetryStatus.FAILED, "Could not construct PAUSED recovery state");
@@ -300,6 +301,23 @@ public final class GameService {
 	}
 
 	private static String auditActionType(GameAction action, GameState before, GameState after) {
+		if (action instanceof GameAction.ResetSessionCore) {
+			return "ResetSessionCore:session=" + before.sessionNumber() + ":phase=" + before.phase()
+					+ ":removedDuos=" + before.duos().size();
+		}
+		if (action instanceof GameAction.AutoPairPlayers autoPair) {
+			return "AutoPairPlayers:players=" + autoPair.playerIds().stream().sorted().toList()
+					+ ":createdDuos=" + (after.duos().size() - before.duos().size());
+		}
+		if (action instanceof GameAction.DistributeRoles distribute) {
+			RoleAssignment assignment = after.roleAssignment();
+			return "DistributeRoles:assignment=" + distribute.assignmentId() + ":boogeyman="
+					+ (assignment == null ? "none" : assignment.boogeymanId()) + ":society="
+					+ (assignment == null ? "none" : assignment.societyMemberIds().stream().sorted().toList());
+		}
+		if (action instanceof GameAction.ClearRole) {
+			return "ClearRole:assignment=" + (before.roleAssignment() == null ? "none" : before.roleAssignment().id());
+		}
 		if (action instanceof GameAction.AssignTask assign) {
 			TaskAssignment task = after.taskAssignmentsByDuo().get(assign.duoId());
 			return "AssignTask:duo=" + assign.duoId() + ":assignment=" + assign.assignmentId()

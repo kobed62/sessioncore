@@ -12,7 +12,8 @@ public sealed interface GameAction
 		GameAction.ResumeSession, GameAction.EndSession, GameAction.AdvanceTick,
 		GameAction.AdjustTime, GameAction.UnpairPlayer, GameAction.PlayerDied, GameAction.AcknowledgeNotices,
 		GameAction.ReconcilePartnerDeath, GameAction.AssignTask, GameAction.RerollTask, GameAction.SettleTask,
-		GameAction.BiomeObserved {
+		GameAction.BiomeObserved, GameAction.DistributeRoles, GameAction.ClearRole,
+		GameAction.AutoPairPlayers, GameAction.ResetSessionCore {
 
 	record PairPlayers(UUID duoId, UUID playerA, UUID playerB, OptionalLong initialBalanceTicks) implements GameAction {
 		public PairPlayers(UUID duoId, UUID playerA, UUID playerB) {
@@ -97,6 +98,23 @@ public sealed interface GameAction
 			}
 		}
 	}
+
+	record DistributeRoles(UUID assignmentId) implements GameAction {
+		public DistributeRoles { Objects.requireNonNull(assignmentId, "assignmentId"); }
+	}
+
+	record ClearRole() implements GameAction { }
+
+	record AutoPairPlayers(UUID operationId, Set<UUID> playerIds, OptionalLong initialBalanceTicks) implements GameAction {
+		public AutoPairPlayers {
+			Objects.requireNonNull(operationId, "operationId");
+			playerIds = Set.copyOf(Objects.requireNonNull(playerIds, "playerIds"));
+			if (playerIds.stream().anyMatch(Objects::isNull)) throw new IllegalArgumentException("Player IDs cannot be null");
+			Objects.requireNonNull(initialBalanceTicks, "initialBalanceTicks");
+		}
+	}
+
+	record ResetSessionCore() implements GameAction { }
 
 	record StartSession() implements GameAction {
 	}

@@ -65,6 +65,9 @@ public final class JsonlAuditSink implements AuditSink {
 	}
 
 	private static com.google.gson.JsonElement stateTree(GameState state) {
-		return JsonParser.parseString(STATE_CODEC.encode(Objects.requireNonNull(state, "state")));
+		com.google.gson.JsonObject tree = JsonParser.parseString(STATE_CODEC.encode(Objects.requireNonNull(state, "state"))).getAsJsonObject();
+		com.google.gson.JsonElement role = tree.get("roleAssignment");
+		if (role != null && role.isJsonObject()) role.getAsJsonObject().remove("privateCodeword");
+		return tree;
 	}
 }

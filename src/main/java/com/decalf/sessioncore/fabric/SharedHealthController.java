@@ -6,6 +6,7 @@ import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.SharedHealthRules;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket;
 
 import java.util.ArrayDeque;
 import java.util.HashMap;
@@ -85,6 +86,8 @@ final class SharedHealthController {
 				damagedPlayer.getMaxHealth(), partner.getMaxHealth());
 		damagedPlayer.setHealth(sharedHealth);
 		partner.setHealth(sharedHealth);
+		if (partner.connection.isAcceptingMessages())
+			partner.connection.send(new ClientboundHurtAnimationPacket(partner));
 	}
 
 	void finishServerTick() {

@@ -156,7 +156,7 @@ public final class ConfigLoader {
 		reader.endObject();
 		requireFields(fields, Set.of(
 				"initialSeconds", "maxSeconds", "greenAboveSeconds", "yellowAboveSeconds",
-				"deathPenaltySeconds", "tickOfflineDuos", "eliminationPolicy", "roleKind"
+			"deathPenaltySeconds", "tickOfflineDuos", "eliminationPolicy"
 		), path);
 
 		return createGameplaySettings(
@@ -167,7 +167,7 @@ public final class ConfigLoader {
 				deathPenaltySeconds,
 				tickOfflineDuos,
 				eliminationPolicy,
-				roleKind
+			roleKind == null ? RoleKind.BOOGEYMAN : roleKind
 		);
 	}
 

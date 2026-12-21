@@ -17,7 +17,7 @@ public final class PartnerDeathRules {
 			Map<java.util.UUID, PendingPartnerDeath> markers = new HashMap<>(state.pendingPartnerDeaths());
 			markers.remove(action.targetId());
 			GameState changed = new GameState(Math.incrementExact(state.revision()), state.phase(), state.sessionNumber(),
-					state.settings(), state.duos(), state.taskAssignmentsByDuo(), state.noticesByPlayer(), markers);
+					state.settings(), state.duos(), state.taskAssignmentsByDuo(), state.noticesByPlayer(), markers, state.roleAssignment());
 			return Transition.accepted(changed, "Partner-death marker reconciled");
 		} catch (ArithmeticException overflow) {
 			return Transition.rejected(state, "Revision cannot be incremented");

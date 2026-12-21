@@ -7,13 +7,22 @@ import com.decalf.sessioncore.domain.GameAction;
 import com.decalf.sessioncore.domain.GameState;
 import com.decalf.sessioncore.domain.PlannedEffect;
 import com.decalf.sessioncore.domain.PendingPartnerDeath;
+import com.decalf.sessioncore.domain.RoleAssignment;
 import com.decalf.sessioncore.domain.task.TaskAssignment;
 import com.decalf.sessioncore.domain.Notice;
 import com.decalf.sessioncore.presentation.NoticeText;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
+import net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.LightningBolt;
+import net.minecraft.world.level.GameType;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -33,17 +42,22 @@ final class MinecraftEffects implements EffectSink {
 	private final Consumer<TaskProjectionRequest> taskProjectionQueue;
 	private final BooleanSupplier forcedDeathAllowed;
 	private final BiConsumer<GameState, GameState> taskPresentationCommit;
+	private final Consumer<RoleAssignment> roleRevealQueue;
+	private final Consumer<RoleAssignment> roleRevealCancel;
 	private final ForcedDeathScope forcedDeathScope = new ForcedDeathScope();
 
 	MinecraftEffects(MinecraftServer server, Consumer<GameAction.AcknowledgeNotices> acknowledgmentQueue,
 			Consumer<UUID> noticeDeliveryQueue, Consumer<TaskProjectionRequest> taskProjectionQueue,
-			BooleanSupplier forcedDeathAllowed, BiConsumer<GameState, GameState> taskPresentationCommit) {
+			BooleanSupplier forcedDeathAllowed, BiConsumer<GameState, GameState> taskPresentationCommit,
+			Consumer<RoleAssignment> roleRevealQueue, Consumer<RoleAssignment> roleRevealCancel) {
 		this.server = Objects.requireNonNull(server, "server");
 		this.acknowledgmentQueue = Objects.requireNonNull(acknowledgmentQueue, "acknowledgmentQueue");
 		this.noticeDeliveryQueue = Objects.requireNonNull(noticeDeliveryQueue, "noticeDeliveryQueue");
 		this.taskProjectionQueue = Objects.requireNonNull(taskProjectionQueue, "taskProjectionQueue");
 		this.forcedDeathAllowed = Objects.requireNonNull(forcedDeathAllowed, "forcedDeathAllowed");
 		this.taskPresentationCommit = Objects.requireNonNull(taskPresentationCommit, "taskPresentationCommit");
+		this.roleRevealQueue = Objects.requireNonNull(roleRevealQueue, "roleRevealQueue");
+		this.roleRevealCancel = Objects.requireNonNull(roleRevealCancel, "roleRevealCancel");
 	}
 
 	@Override public void apply(GameAction action, GameState before, GameState committed) { }
@@ -53,9 +67,23 @@ final class MinecraftEffects implements EffectSink {
 		if (!server.isSameThread()) throw new IllegalStateException("Minecraft effects must run on the server thread");
 		queueChangedTaskProjections(before, committed);
 		taskPresentationCommit.accept(before, committed);
+		if (before.roleAssignment() != null && (committed.roleAssignment() == null
+				|| !before.roleAssignment().id().equals(committed.roleAssignment().id()))) {
+			roleRevealCancel.accept(before.roleAssignment());
+			deliverRoleEnded(before.roleAssignment());
+		}
 		List<String> failures = new ArrayList<>();
 		for (PlannedEffect effect : plannedEffects) {
-			if (effect instanceof PlannedEffect.ForcePartnerDeath forceDeath) {
+			if (effect instanceof PlannedEffect.EliminationLightning lightning) {
+				try {
+					execute(lightning);
+				} catch (RuntimeException failure) {
+					String description = "event=" + lightning.eventId() + " player=" + lightning.playerId()
+							+ " failure=" + failure.getClass().getSimpleName();
+					SessionCore.LOGGER.error("SessionCore elimination lightning effect failed ({})", description, failure);
+					failures.add(description);
+				}
+			} else if (effect instanceof PlannedEffect.ForcePartnerDeath forceDeath) {
 				try {
 					execute(forceDeath, committed);
 				} catch (RuntimeException failure) {
@@ -77,6 +105,9 @@ final class MinecraftEffects implements EffectSink {
 					taskProjectionQueue.accept(playerA);
 					taskProjectionQueue.accept(playerB);
 				}
+			} else if (effect instanceof PlannedEffect.DeliverRole roleEffect) {
+				RoleAssignment role = committed.roleAssignment();
+				if (role != null && role.id().equals(roleEffect.assignmentId())) roleRevealQueue.accept(role);
 			}
 		}
 		if (action instanceof GameAction.PlayerDied death) {
@@ -84,7 +115,61 @@ final class MinecraftEffects implements EffectSink {
 					.filter(notice -> notice.eventId().equals(death.eventId()))
 					.map(Notice::recipientId).distinct().forEach(noticeDeliveryQueue);
 		}
-		if (!failures.isEmpty()) throw new IllegalStateException("Partner-death effect failed: " + String.join(", ", failures));
+		reconcileEliminationModes(before, committed);
+		if (!failures.isEmpty()) throw new IllegalStateException("Post-commit death effect failed: " + String.join(", ", failures));
+	}
+
+	void reconcileEliminationMode(ServerPlayer player, GameState state) {
+		if (state.settings().eliminationPolicy() != com.decalf.sessioncore.domain.EliminationPolicy.SPECTATOR) return;
+		Duo duo = state.duos().values().stream().filter(candidate -> candidate.playerA().equals(player.getUUID())
+				|| candidate.playerB().equals(player.getUUID())).findFirst().orElse(null);
+		if (duo != null && duo.remainingTicks() == 0) setSpectator(player);
+	}
+
+	private void reconcileEliminationModes(GameState before, GameState committed) {
+		if (committed.settings().eliminationPolicy() != com.decalf.sessioncore.domain.EliminationPolicy.SPECTATOR) return;
+		for (Duo duo : committed.duos().values()) {
+			if (duo.remainingTicks() == 0) {
+				setModeIfOnline(duo.playerA(), GameType.SPECTATOR);
+				setModeIfOnline(duo.playerB(), GameType.SPECTATOR);
+				continue;
+			}
+			Duo previous = before.duos().get(duo.id());
+			if (previous != null && previous.remainingTicks() == 0) {
+				restoreSurvivalIfManaged(duo.playerA());
+				restoreSurvivalIfManaged(duo.playerB());
+			}
+		}
+		for (Duo previous : before.duos().values()) {
+			if (previous.remainingTicks() != 0 || committed.duos().containsKey(previous.id())) continue;
+			restoreSurvivalIfManaged(previous.playerA());
+			restoreSurvivalIfManaged(previous.playerB());
+		}
+	}
+
+	private void setModeIfOnline(UUID playerId, GameType mode) {
+		ServerPlayer player = server.getPlayerList().getPlayer(playerId);
+		if (player != null && player.gameMode.getGameModeForPlayer() != mode) player.gameMode.changeGameModeForPlayer(mode);
+	}
+
+	private void setSpectator(ServerPlayer player) {
+		if (player.gameMode.getGameModeForPlayer() != GameType.SPECTATOR)
+			player.gameMode.changeGameModeForPlayer(GameType.SPECTATOR);
+	}
+
+	private void restoreSurvivalIfManaged(UUID playerId) {
+		ServerPlayer player = server.getPlayerList().getPlayer(playerId);
+		if (player != null && player.gameMode.getGameModeForPlayer() == GameType.SPECTATOR)
+			player.gameMode.changeGameModeForPlayer(GameType.SURVIVAL);
+	}
+
+	private void deliverRoleEnded(RoleAssignment role) {
+		if (!server.isSameThread()) throw new IllegalStateException("Role delivery must run on the server thread");
+		for (UUID memberId : role.memberIds()) {
+			ServerPlayer player = server.getPlayerList().getPlayer(memberId);
+			if (player != null) player.sendSystemMessage(Component.literal("Historical notice (Session "
+					+ role.sessionNumber() + "): your previous SessionCore role is no longer current."));
+		}
 	}
 
 	void deliverBacklog(ServerPlayer player, GameState state) {
@@ -161,6 +246,24 @@ final class MinecraftEffects implements EffectSink {
 		}
 		SessionCore.LOGGER.info("SessionCore partner death applied (event={}, duo={}, target={})",
 				effect.eventId(), effect.duoId(), effect.targetId());
+	}
+
+	private void execute(PlannedEffect.EliminationLightning effect) {
+		if (!server.isSameThread()) throw new IllegalStateException("Elimination lightning must run on the server thread");
+		ServerPlayer victim = server.getPlayerList().getPlayer(effect.playerId());
+		if (victim == null || !(victim.level() instanceof ServerLevel level)) {
+			SessionCore.LOGGER.info("Skipped elimination lightning (event={}, player={}, reason=death location unavailable)",
+					effect.eventId(), effect.playerId());
+			return;
+		}
+		EntityType<?> lightningType = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.withDefaultNamespace("lightning_bolt"));
+		if (lightningType == null) throw new IllegalStateException("Minecraft lightning entity type is unavailable");
+		if (!(lightningType.create(level, EntitySpawnReason.TRIGGERED) instanceof LightningBolt bolt))
+			throw new IllegalStateException("Minecraft lightning entity type did not create a lightning bolt");
+		bolt.setVisualOnly(true);
+		bolt.setPos(victim.getX(), victim.getY(), victim.getZ());
+		if (!level.addFreshEntity(bolt)) throw new IllegalStateException("Minecraft rejected the visual lightning entity");
+		SessionCore.LOGGER.info("Created visual elimination lightning (event={}, player={})", effect.eventId(), effect.playerId());
 	}
 
 	private static boolean isMemberPair(Duo duo, UUID victimId, UUID targetId) {

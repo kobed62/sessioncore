@@ -7,6 +7,7 @@ import com.decalf.sessioncore.domain.GameAction;
 import com.decalf.sessioncore.domain.GameState;
 import com.decalf.sessioncore.domain.SessionSettings;
 import com.decalf.sessioncore.domain.SessionPhase;
+import com.decalf.sessioncore.domain.RoleAssignment;
 import com.decalf.sessioncore.domain.task.TaskAssignment;
 import com.decalf.sessioncore.domain.task.TaskOutcome;
 import com.mojang.brigadier.CommandDispatcher;
@@ -48,8 +49,15 @@ final class ProducerCommands {
 				.then(Commands.literal("pause").executes(context -> action(context.getSource(), new GameAction.PauseSession())))
 				.then(Commands.literal("resume").executes(context -> action(context.getSource(), new GameAction.ResumeSession())))
 				.then(Commands.literal("end").executes(context -> action(context.getSource(), new GameAction.EndSession())))
+				.then(Commands.literal("reset").executes(context -> action(context.getSource(), new GameAction.ResetSessionCore())))
 				.then(Commands.literal("reload").executes(context -> reload(context.getSource())))
 				.then(Commands.literal("retry-save").executes(context -> retry(context.getSource()))));
+		dispatcher.register(Commands.literal("role")
+				.then(Commands.literal("current").executes(context -> currentRole(context.getSource())))
+				.then(Commands.literal("distribute").requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
+						.executes(context -> distributeRoles(context.getSource())))
+				.then(Commands.literal("clear").requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
+						.executes(context -> clearRole(context.getSource()))));
 		dispatcher.register(Commands.literal("task")
 				.then(Commands.literal("current").executes(context -> currentTask(context.getSource())))
 				.then(Commands.literal("assign").requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
@@ -102,6 +110,75 @@ final class ProducerCommands {
 								.then(Commands.literal("sub").then(Commands.argument("seconds", IntegerArgument.integer(0))
 										.executes(context -> adjustTime(context.getSource(), StringArgument.getString(context, "player"),
 												GameAction.TimeOperation.SUBTRACT, IntegerArgument.getInteger(context, "seconds"))))))));
+		dispatcher.register(Commands.literal("duo")
+				.requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
+				.then(Commands.literal("pair-random")
+						.executes(context -> autoPair(context.getSource(), null))
+						.then(Commands.argument("seconds", IntegerArgument.integer(0))
+								.executes(context -> autoPair(context.getSource(),
+										(long) IntegerArgument.getInteger(context, "seconds"))))));
+		dispatcher.register(Commands.literal("duo")
+				.requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
+				.then(Commands.literal("pair-test-roster")
+						.then(Commands.argument("offlinePlayers", IntegerArgument.integer(2, 5))
+								.executes(context -> pairTestRoster(context.getSource(),
+										IntegerArgument.getInteger(context, "offlinePlayers"), null))
+								.then(Commands.argument("seconds", IntegerArgument.integer(0))
+										.executes(context -> pairTestRoster(context.getSource(),
+												IntegerArgument.getInteger(context, "offlinePlayers"),
+												(long) IntegerArgument.getInteger(context, "seconds")))))));
+	}
+
+	private int pairTestRoster(CommandSourceStack source, int offlinePlayers, Long seconds) {
+		ServerRuntime runtime = readyRuntime(source);
+		if (runtime == null) return 0;
+		GameState state = runtime.gameService().state();
+		SessionSettings pairingSettings = state.phase() == SessionPhase.IDLE || state.phase() == SessionPhase.ENDED
+				? runtime.configSnapshot().gameplay() : state.settings();
+		java.util.OptionalLong balance = java.util.OptionalLong.empty();
+		if (seconds != null) {
+			if (seconds > pairingSettings.maximumBalanceTicks() / SessionSettings.TICKS_PER_SECOND)
+				return failure(source, "Initial seconds cannot exceed the configured maximum balance");
+			balance = java.util.OptionalLong.of(SessionSettings.secondsToTicks(seconds));
+		}
+		if (state.phase() != SessionPhase.IDLE && seconds == null)
+			return failure(source, "Test pairing after Session 0 requires an explicit balance");
+		java.util.Set<UUID> offlineIds = new java.util.LinkedHashSet<>();
+		for (int index = 5; index < 5 + offlinePlayers; index++) {
+			String name = "Test" + String.format(java.util.Locale.ROOT, "%02d", index);
+			offlineIds.add(UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+		}
+		GameService.ActionResult result = runtime.gameService().execute(
+				new GameAction.AutoPairPlayers(UUID.randomUUID(), offlineIds, balance),
+				new DecisionContext(runtime.configSnapshot().gameplay()), actorId(source));
+		if (result.committed()) runtime.reconcileLinkedHealth();
+		return reportCommittedAction(source, result);
+	}
+
+	private int autoPair(CommandSourceStack source, Long seconds) {
+		ServerRuntime runtime = readyRuntime(source);
+		if (runtime == null) return 0;
+		GameState state = runtime.gameService().state();
+		SessionSettings pairingSettings = state.phase() == SessionPhase.IDLE || state.phase() == SessionPhase.ENDED
+				? runtime.configSnapshot().gameplay() : state.settings();
+		java.util.OptionalLong balance = java.util.OptionalLong.empty();
+		if (seconds != null) {
+			if (seconds > pairingSettings.maximumBalanceTicks() / SessionSettings.TICKS_PER_SECOND)
+				return failure(source, "Initial seconds cannot exceed the configured maximum balance");
+			balance = java.util.OptionalLong.of(SessionSettings.secondsToTicks(seconds));
+		}
+		if (state.phase() != SessionPhase.IDLE && seconds == null)
+			return failure(source, "Automatic pairing after Session 0 requires an explicit balance: /duo pair-random <seconds>");
+		java.util.Set<UUID> paired = state.duos().values().stream().flatMap(duo -> java.util.stream.Stream.of(duo.playerA(), duo.playerB()))
+				.collect(java.util.stream.Collectors.toSet());
+		java.util.Set<UUID> unpairedOnline = runtime.server().getPlayerList().getPlayers().stream()
+				.map(ServerPlayer::getUUID).filter(playerId -> !paired.contains(playerId))
+				.collect(java.util.stream.Collectors.toSet());
+		GameService.ActionResult result = runtime.gameService().execute(
+					new GameAction.AutoPairPlayers(UUID.randomUUID(), unpairedOnline, balance),
+					new DecisionContext(runtime.configSnapshot().gameplay()), actorId(source));
+		if (result.committed()) runtime.reconcileLinkedHealth();
+		return reportCommittedAction(source, result);
 	}
 
 	private int currentTask(CommandSourceStack source) {
@@ -157,14 +234,46 @@ final class ProducerCommands {
 		message.append("\nDuos: ");
 		if (state.duos().isEmpty()) message.append("none");
 		else state.duos().values().stream().sorted((left, right) -> left.id().compareTo(right.id()))
-				.forEach(duo -> appendDuo(message, duo));
+				.forEach(duo -> appendDuo(message, duo, state.settings()));
 		message.append("\nTask assignments:");
 		if (state.taskAssignmentsByDuo().isEmpty()) message.append(" none");
 		else state.taskAssignmentsByDuo().values().stream().sorted((left, right) -> left.duoId().compareTo(right.duoId()))
 				.forEach(task -> message.append("\n").append(task.duoId()).append(" assignment=").append(task.id())
 						.append(" definition=").append(task.definition().id()).append(" status=").append(task.status())
 						.append(" progress=").append(task.progress()));
+		message.append("\nCurrent role: ");
+		RoleAssignment role = state.roleAssignment();
+		if (role == null) message.append("not distributed");
+		else message.append("assignment=").append(role.id()).append(" boogeyman=")
+				.append(displayPlayer(role.boogeymanId())).append(" society=")
+				.append(role.societyMemberIds().stream().map(ProducerCommands::displayPlayer).sorted().toList())
+				.append(" codeword=").append(role.societyCodeword());
 		return success(source, message.toString());
+	}
+
+	private int currentRole(CommandSourceStack source) {
+		ServerRuntime runtime = runtimeSupplier.get();
+		if (runtime == null || !runtime.isGameplayReady()) return failure(source, "SessionCore runtime is not ready");
+		if (!(source.getEntity() instanceof ServerPlayer player)) return failure(source, "/role current is available only to players");
+		RoleAssignment role = runtime.gameService().state().roleAssignment();
+		if (role == null || !role.participantIds().contains(player.getUUID())) return failure(source, "You have no current SessionCore role assignment");
+		String codeword = role.societyMemberIds().contains(player.getUUID()) ? ". Private codeword: " + role.societyCodeword() : "";
+		return success(source, "Current role (Session " + role.sessionNumber() + "): " + role.roleFor(player.getUUID()) + codeword);
+	}
+
+	private int distributeRoles(CommandSourceStack source) {
+		ServerRuntime runtime = readyRuntime(source);
+		if (runtime == null) return 0;
+		return reportCommittedAction(source, runtime.gameService().execute(
+				new GameAction.DistributeRoles(UUID.randomUUID()),
+				new DecisionContext(runtime.configSnapshot().gameplay()), actorId(source)));
+	}
+
+	private int clearRole(CommandSourceStack source) {
+		ServerRuntime runtime = readyRuntime(source);
+		if (runtime == null) return 0;
+		return reportCommittedAction(source, runtime.gameService().execute(new GameAction.ClearRole(),
+				new DecisionContext(runtime.configSnapshot().gameplay()), actorId(source)));
 	}
 
 	private int reload(CommandSourceStack source) {
@@ -289,6 +398,8 @@ final class ProducerCommands {
 			runtime.reconcileLinkedHealth();
 		} else if (action instanceof GameAction.PauseSession || action instanceof GameAction.EndSession) {
 			runtime.resetLinkedVitalRuntimeState();
+		} else if (action instanceof GameAction.ResetSessionCore) {
+			runtime.resetLinkedVitalRuntimeState();
 		}
 		runtime.reconcileHud();
 		int code = success(source, result.message() + " (revision " + result.state().revision() + ")");
@@ -359,7 +470,32 @@ final class ProducerCommands {
 		} catch (IllegalArgumentException ignored) {
 			// Names not online and UUIDs not in the roster are not resolved or materialized.
 		}
+		for (int index = 5; index <= 9; index++) {
+			String testName = testPlayerName(index);
+			if (testName.equalsIgnoreCase(target)) {
+				UUID testId = testPlayerId(testName);
+				if (runtime.gameService().state().duos().values().stream()
+						.anyMatch(duo -> duo.playerA().equals(testId) || duo.playerB().equals(testId))) return testId;
+			}
+		}
 		return null;
+	}
+
+	private static UUID testPlayerId(String name) {
+		return UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+	}
+
+	private static String testPlayerName(int index) {
+		return "Test" + String.format(java.util.Locale.ROOT, "%02d", index);
+	}
+
+	private static String displayPlayer(UUID id) {
+		if (id == null) return "none";
+		for (int index = 5; index <= 9; index++) {
+			String name = testPlayerName(index);
+			if (testPlayerId(name).equals(id)) return name;
+		}
+		return id.toString();
 	}
 
 	private int reportCommittedAction(CommandSourceStack source, GameService.ActionResult result) {
@@ -397,9 +533,10 @@ final class ProducerCommands {
 		return source.getEntity() instanceof ServerPlayer player ? player.getUUID() : null;
 	}
 
-	private static void appendDuo(StringBuilder message, Duo duo) {
-		message.append("\n").append(duo.id()).append(": ").append(duo.playerA()).append(" + ")
-				.append(duo.playerB()).append(" | ").append(duo.remainingTicks() / SessionSettings.TICKS_PER_SECOND).append("s");
+	private static void appendDuo(StringBuilder message, Duo duo, SessionSettings settings) {
+		message.append("\n").append(duo.id()).append(": ").append(displayPlayer(duo.playerA())).append(" + ")
+				.append(displayPlayer(duo.playerB())).append(" | ").append(duo.remainingTicks() / SessionSettings.TICKS_PER_SECOND).append("s")
+				.append(" | ").append(com.decalf.sessioncore.domain.LifeTierRules.derive(duo.remainingTicks(), settings));
 	}
 
 	private static int success(CommandSourceStack source, String message) {

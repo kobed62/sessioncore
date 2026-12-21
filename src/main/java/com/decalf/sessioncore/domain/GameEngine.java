@@ -12,6 +12,8 @@ public final class GameEngine {
 	private final NoticeRules noticeRules;
 	private final PartnerDeathRules partnerDeathRules = new PartnerDeathRules();
 	private final TaskRules taskRules = new TaskRules();
+	private final RoleAdminRules roleAdminRules = new RoleAdminRules();
+	private final SessionResetRules sessionResetRules = new SessionResetRules();
 
 	public GameEngine() {
 		this(new SessionRules(), new DuoRules(), new ClockRules(), new TimeRules(), new DeathRules(), new NoticeRules());
@@ -48,6 +50,10 @@ public final class GameEngine {
 			case GameAction.RerollTask reroll -> taskRules.reroll(state, reroll, context.taskCatalog());
 			case GameAction.SettleTask settle -> taskRules.settle(state, settle);
 			case GameAction.BiomeObserved observed -> taskRules.observeBiome(state, observed);
+			case GameAction.DistributeRoles distribute -> roleAdminRules.distribute(state, distribute);
+			case GameAction.ClearRole ignored -> roleAdminRules.clear(state);
+			case GameAction.AutoPairPlayers autoPair -> duoRules.pairAvailable(state, autoPair, context);
+			case GameAction.ResetSessionCore ignored -> sessionResetRules.reset(state, context.nextSessionSettings());
 		};
 	}
 }
