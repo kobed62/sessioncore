@@ -49,7 +49,7 @@ public final class DuoRules {
 		Map<UUID, Duo> nextDuos = new HashMap<>(state.duos());
 		nextDuos.put(duo.id(), duo);
 		GameState paired = new GameState(
-				nextRevision, state.phase(), state.sessionNumber(), pairingSettings, nextDuos, state.noticesByPlayer()
+				nextRevision, state.phase(), state.sessionNumber(), pairingSettings, nextDuos, state.noticesByPlayer(), state.pendingPartnerDeaths()
 		);
 		return Transition.accepted(paired, "Duo paired with " + initialBalance + " ticks");
 	}
@@ -73,7 +73,7 @@ public final class DuoRules {
 		Map<UUID, Duo> duos = new HashMap<>(state.duos());
 		duos.remove(target.id());
 		GameState unpaired = new GameState(revision, state.phase(), state.sessionNumber(), state.settings(), duos,
-				state.noticesByPlayer());
+				state.noticesByPlayer(), state.pendingPartnerDeaths());
 		return Transition.accepted(unpaired, "Duo unpaired; removed balance " + target.remainingTicks() + " ticks");
 	}
 }

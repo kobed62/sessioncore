@@ -40,7 +40,7 @@ public final class TimeRules {
 		Map<UUID, Duo> duos = new HashMap<>(state.duos());
 		duos.put(target.id(), new Duo(target.id(), target.playerA(), target.playerB(), afterTicks));
 		GameState adjusted = new GameState(revision, state.phase(), state.sessionNumber(), state.settings(), duos,
-				state.noticesByPlayer());
+				state.noticesByPlayer(), state.pendingPartnerDeaths());
 		LifeTier beforeTier = LifeTierRules.derive(beforeTicks, state.settings());
 		LifeTier afterTier = LifeTierRules.derive(afterTicks, state.settings());
 		String message = "Duo balance " + beforeTicks + " -> " + afterTicks + " ticks; tier " + beforeTier + " -> " + afterTier;

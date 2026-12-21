@@ -13,6 +13,9 @@
 			"com.decalf.sessioncore.SessionCore"
 		]
 	},
+	"mixins": [
+		"sessioncore.mixins.json"
+	],
 	"depends": {
 		"fabricloader": ">=0.20.1",
 		"minecraft": "~26.4.1",

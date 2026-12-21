@@ -35,7 +35,7 @@ public final class ClockRules {
 		if (changedDuos == null) return Transition.noChange(state, "No eligible duo clock changed");
 
 		GameState next = new GameState(revision, state.phase(), state.sessionNumber(), state.settings(), changedDuos,
-				state.noticesByPlayer());
+				state.noticesByPlayer(), state.pendingPartnerDeaths());
 		return tierCrossed
 				? Transition.accepted(next, "Clock advanced across a life tier")
 				: Transition.dirty(next, "Clock advanced");

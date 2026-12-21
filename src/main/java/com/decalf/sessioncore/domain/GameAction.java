@@ -9,7 +9,8 @@ import java.util.OptionalLong;
 public sealed interface GameAction
 		permits GameAction.PairPlayers, GameAction.StartSession, GameAction.PauseSession,
 		GameAction.ResumeSession, GameAction.EndSession, GameAction.AdvanceTick,
-		GameAction.AdjustTime, GameAction.UnpairPlayer, GameAction.PlayerDied, GameAction.AcknowledgeNotices {
+		GameAction.AdjustTime, GameAction.UnpairPlayer, GameAction.PlayerDied, GameAction.AcknowledgeNotices,
+		GameAction.ReconcilePartnerDeath {
 
 	record PairPlayers(UUID duoId, UUID playerA, UUID playerB, OptionalLong initialBalanceTicks) implements GameAction {
 		public PairPlayers(UUID duoId, UUID playerA, UUID playerB) {
@@ -51,6 +52,13 @@ public sealed interface GameAction
 		public AcknowledgeNotices {
 			Objects.requireNonNull(playerId, "playerId");
 			noticeIds = Set.copyOf(Objects.requireNonNull(noticeIds, "noticeIds"));
+		}
+	}
+
+	record ReconcilePartnerDeath(UUID targetId, UUID eventId) implements GameAction {
+		public ReconcilePartnerDeath {
+			Objects.requireNonNull(targetId, "targetId");
+			Objects.requireNonNull(eventId, "eventId");
 		}
 	}
 

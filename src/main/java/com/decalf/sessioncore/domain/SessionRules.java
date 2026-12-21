@@ -31,7 +31,7 @@ public final class SessionRules {
 				nextSessionNumber,
 				nextSettings,
 				state.duos(),
-				state.noticesByPlayer()
+				state.noticesByPlayer(), state.pendingPartnerDeaths()
 		);
 		return Transition.accepted(started, "Session started");
 	}
@@ -69,7 +69,7 @@ public final class SessionRules {
 		}
 
 		GameState changed = new GameState(
-				nextRevision, phase, state.sessionNumber(), state.settings(), state.duos(), state.noticesByPlayer()
+				nextRevision, phase, state.sessionNumber(), state.settings(), state.duos(), state.noticesByPlayer(), state.pendingPartnerDeaths()
 		);
 		return Transition.accepted(changed, message);
 	}

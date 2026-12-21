@@ -39,7 +39,7 @@ public final class NoticeRules {
 		if (remaining.isEmpty()) updated.remove(action.playerId());
 		else updated.put(action.playerId(), remaining);
 		GameState acknowledged = new GameState(revision, state.phase(), state.sessionNumber(), state.settings(),
-				state.duos(), updated);
+				state.duos(), updated, state.pendingPartnerDeaths());
 		return Transition.dirty(acknowledged, "Acknowledged " + (existing.size() - remaining.size()) + " notice(s)");
 	}
 

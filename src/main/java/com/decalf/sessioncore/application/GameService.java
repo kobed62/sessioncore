@@ -187,7 +187,7 @@ public final class GameService {
 			long checkpointRevision = visibleState.revision() > committedState.revision()
 					? visibleState.revision() : Math.incrementExact(committedState.revision());
 			candidate = new GameState(checkpointRevision, visibleState.phase(), visibleState.sessionNumber(),
-					visibleState.settings(), visibleState.duos(), visibleState.noticesByPlayer());
+					visibleState.settings(), visibleState.duos(), visibleState.noticesByPlayer(), visibleState.pendingPartnerDeaths());
 		} catch (RuntimeException invalid) {
 			fault = RuntimeFault.STORAGE_FAILED;
 			pendingCandidate = visibleState;
@@ -239,7 +239,7 @@ public final class GameService {
 			try {
 				paused = new GameState(Math.incrementExact(candidate.revision()),
 						SessionPhase.PAUSED, candidate.sessionNumber(),
-						candidate.settings(), candidate.duos(), candidate.noticesByPlayer());
+						candidate.settings(), candidate.duos(), candidate.noticesByPlayer(), candidate.pendingPartnerDeaths());
 			} catch (RuntimeException invalid) {
 				fault = RuntimeFault.STORAGE_FAILED;
 				return new RetryResult(RetryStatus.FAILED, "Could not construct PAUSED recovery state");

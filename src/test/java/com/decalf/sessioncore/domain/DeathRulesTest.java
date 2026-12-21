@@ -41,6 +41,8 @@ class DeathRulesTest {
 		Transition result = apply(state, death(state, ALICE, GameAction.DeathOrigin.NATURAL, Set.of(ALICE)));
 		assertEquals(80, result.state().duos().get(DUO_ID).remainingTicks());
 		assertTrue(result.effects().isEmpty());
+		assertEquals(EVENT, result.state().pendingPartnerDeaths().get(BOB).eventId());
+		assertEquals(ALICE, result.state().pendingPartnerDeaths().get(BOB).victimId());
 	}
 
 	@Test

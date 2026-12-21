@@ -283,12 +283,14 @@ class GameServiceTest {
 				GameAction.DeathCause.FALL, Optional.empty(), GameAction.DeathOrigin.NATURAL, java.util.Set.of(B));
 		service.execute(death, DecisionContext.usingCurrentSettings(initial), ACTOR);
 		GameState candidate = service.pendingCandidate().orElseThrow();
+		assertTrue(candidate.pendingPartnerDeaths().containsKey(B));
 		assertEquals(0, applied[0]);
 		store.failure = null;
 		store.loadResult = new StateStore.Loaded(candidate, false, Optional.empty(), Optional.empty());
 		assertEquals(GameService.RetryStatus.CONFIRMED, service.retrySave().status());
 		assertEquals(0, applied[0]);
 		assertEquals(1, service.lastCriticalAction().orElseThrow().effects().size());
+		assertTrue(service.state().pendingPartnerDeaths().containsKey(B));
 	}
 
 	@Test

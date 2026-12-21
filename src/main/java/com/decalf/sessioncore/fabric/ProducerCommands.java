@@ -107,6 +107,11 @@ final class ProducerCommands {
 				new DecisionContext(runtime.configSnapshot().gameplay()), actorId(source));
 		if (result.runtimeFaulted()) runtime.reconcileHud();
 		if (!result.committed()) return failure(source, result.message());
+		if (action instanceof GameAction.StartSession || action instanceof GameAction.ResumeSession) {
+			runtime.reconcileLinkedHealth();
+		} else if (action instanceof GameAction.PauseSession || action instanceof GameAction.EndSession) {
+			runtime.resetLinkedVitalRuntimeState();
+		}
 		runtime.reconcileHud();
 		int code = success(source, result.message() + " (revision " + result.state().revision() + ")");
 		result.warning().ifPresent(warning -> source.sendFailure(Component.literal(warning)));
@@ -135,6 +140,7 @@ final class ProducerCommands {
 		GameService.ActionResult result = service.execute(action, new DecisionContext(runtime.configSnapshot().gameplay()), actorId(source));
 		if (result.runtimeFaulted()) runtime.reconcileHud();
 		if (!result.committed()) return failure(source, result.message());
+		runtime.reconcileLinkedHealth();
 		runtime.reconcileHud();
 		int code = success(source, "Paired " + playerA.getName().getString() + " and " + playerB.getName().getString()
 				+ " (revision " + result.state().revision() + ")");
@@ -161,6 +167,7 @@ final class ProducerCommands {
 		GameService.ActionResult result = runtime.gameService().execute(
 				new GameAction.UnpairPlayer(playerId),
 				new DecisionContext(runtime.configSnapshot().gameplay()), actorId(source));
+		if (result.committed()) runtime.reconcileLinkedHealth();
 		return reportCommittedAction(source, result);
 	}
 

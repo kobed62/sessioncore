@@ -6,6 +6,7 @@ import com.decalf.sessioncore.domain.Duo;
 import com.decalf.sessioncore.domain.GameAction;
 import com.decalf.sessioncore.domain.GameState;
 import com.decalf.sessioncore.domain.PlannedEffect;
+import com.decalf.sessioncore.domain.PendingPartnerDeath;
 import com.decalf.sessioncore.domain.Notice;
 import com.decalf.sessioncore.presentation.NoticeText;
 import net.minecraft.network.chat.Component;
@@ -89,6 +90,20 @@ final class MinecraftEffects implements EffectSink {
 
 	boolean suppressSyntheticDeath(UUID victimId) {
 		return forcedDeathScope.suppress(victimId);
+	}
+
+	boolean reconcilePendingPartnerDeath(PendingPartnerDeath marker, GameState current) {
+		if (!server.isSameThread()) throw new IllegalStateException("Minecraft effects must run on the server thread");
+		Duo duo = current.duos().get(marker.duoId());
+		if (duo == null || !isMemberPair(duo, marker.victimId(), marker.targetId())) return true;
+		ServerPlayer target = server.getPlayerList().getPlayer(marker.targetId());
+		if (target == null) return false;
+		if (!target.isAlive() || target.isDeadOrDying()) return true;
+		boolean callbackObserved = forcedDeathScope.run(target.getUUID(), () -> target.kill(target.level()));
+		if (!callbackObserved) throw new IllegalStateException("AFTER_DEATH did not run synchronously for pending partner death");
+		SessionCore.LOGGER.info("SessionCore pending partner death applied (event={}, duo={}, target={})",
+				marker.eventId(), marker.duoId(), marker.targetId());
+		return true;
 	}
 
 	private void execute(PlannedEffect.ForcePartnerDeath effect, GameState committed) {

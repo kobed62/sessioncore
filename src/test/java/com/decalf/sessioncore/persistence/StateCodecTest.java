@@ -5,6 +5,7 @@ import com.decalf.sessioncore.domain.GameState;
 import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.SessionSettings;
 import com.decalf.sessioncore.domain.Notice;
+import com.decalf.sessioncore.domain.PendingPartnerDeath;
 import com.decalf.sessioncore.domain.GameAction;
 import org.junit.jupiter.api.Test;
 
@@ -99,7 +100,7 @@ class StateCodecTest {
 
 		String json = codec.encode(GameState.empty(SessionSettings.defaults()));
 		StateCodecException failure = assertThrows(
-			StateCodecException.class, () -> codec.decode(json.replace("\"schemaVersion\": 2", "\"schemaVersion\": 3"))
+			StateCodecException.class, () -> codec.decode(json.replace("\"schemaVersion\": 3", "\"schemaVersion\": 4"))
 		);
 		assertEquals(StateCodecException.Kind.UNSUPPORTED_SCHEMA, failure.kind());
 	}
@@ -116,10 +117,32 @@ class StateCodecTest {
 		assertTrue(json.contains("\"penaltyTicks\": 20"));
 
 		String legacy = codec.encode(GameState.empty(SessionSettings.defaults()))
-				.replace("\"schemaVersion\": 2", "\"schemaVersion\": 1")
-				.replace("  \"noticesByPlayer\": {\n  }\n", "");
+				.replace("\"schemaVersion\": 3", "\"schemaVersion\": 1")
+				.replace("  \"noticesByPlayer\": {\n  },\n", "")
+				.replace("  \"pendingPartnerDeaths\": [],\n", "");
 		GameState oldState = codec.decode(legacy);
 		assertTrue(oldState.noticesByPlayer().isEmpty());
+		assertTrue(oldState.pendingPartnerDeaths().isEmpty());
+		String schemaTwo = codec.encode(GameState.empty(SessionSettings.defaults()))
+				.replace("\"schemaVersion\": 3", "\"schemaVersion\": 2")
+				.replace("  \"pendingPartnerDeaths\": [],\n", "");
+		assertTrue(codec.decode(schemaTwo).pendingPartnerDeaths().isEmpty());
+	}
+
+	@Test
+	void roundTripsPendingPartnerDeathAndRejectsDuplicateTargets() {
+		UUID target = UUID.randomUUID();
+		PendingPartnerDeath marker = new PendingPartnerDeath(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), target);
+		GameState state = GameState.create(8, SessionPhase.PAUSED, 2, SessionSettings.defaults(), List.of(), Map.of(),
+				Map.of(target, marker));
+		String json = codec.encode(state);
+		assertEquals(state, codec.decode(json));
+		assertTrue(json.contains("pendingPartnerDeaths"));
+		String duplicate = json.replace("  ]\n}", "    , {\n      \"eventId\": \"" + marker.eventId()
+				+ "\",\n      \"duoId\": \"" + marker.duoId() + "\",\n      \"victimId\": \"" + marker.victimId()
+				+ "\",\n      \"targetId\": \"" + target + "\"\n    }\n  ]\n}");
+		assertEquals(StateCodecException.Kind.INVALID_STATE, assertThrows(StateCodecException.class,
+				() -> codec.decode(duplicate)).kind());
 	}
 
 	@Test

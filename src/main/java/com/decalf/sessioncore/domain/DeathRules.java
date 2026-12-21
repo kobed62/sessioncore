@@ -42,8 +42,12 @@ public final class DeathRules {
 		duos.put(duo.id(), new Duo(duo.id(), duo.playerA(), duo.playerB(), remaining));
 		Map<UUID, List<Notice>> notices = noticeRules.appendDeathNotices(state, action, duo,
 				duo.remainingTicks(), remaining);
-		GameState settled = new GameState(nextRevision, state.phase(), state.sessionNumber(), state.settings(), duos, notices);
 		UUID partnerId = duo.playerA().equals(action.victimId()) ? duo.playerB() : duo.playerA();
+		Map<UUID, PendingPartnerDeath> pendingDeaths = new HashMap<>(state.pendingPartnerDeaths());
+		PendingPartnerDeath pending = new PendingPartnerDeath(action.eventId(), duo.id(), action.victimId(), partnerId);
+		pendingDeaths.putIfAbsent(partnerId, pending);
+		GameState settled = new GameState(nextRevision, state.phase(), state.sessionNumber(), state.settings(), duos,
+				notices, pendingDeaths);
 		List<PlannedEffect> effects = action.onlinePlayers().contains(partnerId)
 				? List.of(new PlannedEffect.ForcePartnerDeath(action.eventId(), duo.id(), action.victimId(), partnerId))
 				: List.of();

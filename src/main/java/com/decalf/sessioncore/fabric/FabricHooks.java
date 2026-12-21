@@ -34,6 +34,13 @@ public final class FabricHooks {
 			hooks.refreshPlayerHud(newPlayer.level().getServer(), newPlayer);
 		});
 		ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> hooks.observeDeath(entity, source));
+		ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) -> hooks.captureHealthBeforeDamage(entity));
+		ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamage, damageTaken, blocked) ->
+				hooks.applyObservedHealthDamage(entity));
+		SharedHealingEvents.AFTER_HEAL.register(hooks::applyObservedHealing);
+		SharedFoodEvents.BEFORE_PLAYER_TICK.register(hooks::beforePlayerFoodTick);
+		SharedFoodEvents.AFTER_PLAYER_TICK.register(hooks::afterPlayerFoodTick);
+		SharedFoodEvents.AFTER_EAT.register(hooks::afterFoodConsumed);
 		CommandRegistrationCallback.EVENT.register((dispatcher, buildContext, selection) ->
 				new ProducerCommands(() -> hooks.runtime).register(dispatcher));
 	}
@@ -97,5 +104,40 @@ public final class FabricHooks {
 		if (!(entity instanceof ServerPlayer player)) return;
 		MinecraftServer server = player.level().getServer();
 		if (runtime != null && runtime.owns(server)) runtime.playerDied(player, source);
+	}
+
+	private boolean captureHealthBeforeDamage(LivingEntity entity) {
+		if (entity instanceof ServerPlayer player && runtime != null && runtime.owns(player.level().getServer())) {
+			runtime.captureHealthBeforeDamage(player);
+		}
+		return true;
+	}
+
+	private void applyObservedHealthDamage(LivingEntity entity) {
+		if (entity instanceof ServerPlayer player && runtime != null && runtime.owns(player.level().getServer())) {
+			runtime.applyObservedHealthDamage(player);
+		}
+	}
+
+	private void applyObservedHealing(ServerPlayer player, float healthBefore, float healthAfter, boolean natural) {
+		MinecraftServer server = player.level().getServer();
+		if (runtime != null && runtime.owns(server)) {
+			runtime.applyObservedHealing(player, healthBefore, healthAfter, natural);
+		}
+	}
+
+	private void beforePlayerFoodTick(ServerPlayer player) {
+		MinecraftServer server = player.level().getServer();
+		if (runtime != null && runtime.owns(server)) runtime.beforePlayerFoodTick(player);
+	}
+
+	private void afterPlayerFoodTick(ServerPlayer player) {
+		MinecraftServer server = player.level().getServer();
+		if (runtime != null && runtime.owns(server)) runtime.afterPlayerFoodTick(player);
+	}
+
+	private void afterFoodConsumed(ServerPlayer player) {
+		MinecraftServer server = player.level().getServer();
+		if (runtime != null && runtime.owns(server)) runtime.afterFoodConsumed(player);
 	}
 }

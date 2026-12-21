@@ -10,12 +10,12 @@ import com.decalf.sessioncore.configuration.ConfigLoadException;
 import com.decalf.sessioncore.configuration.ConfigLoader;
 import com.decalf.sessioncore.configuration.ConfigSnapshot;
 import com.decalf.sessioncore.domain.GameAction;
+import com.decalf.sessioncore.domain.PendingPartnerDeath;
 import com.decalf.sessioncore.persistence.JsonStateStore;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.Difficulty;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.level.storage.LevelResource;
 
@@ -40,6 +40,8 @@ public final class ServerRuntime implements AutoCloseable {
 	private String lastDeathEffectOutcome = "none";
 	private String unresolvedDeathDiagnostic;
 	private final OnlinePlayerPresence onlinePlayers = new OnlinePlayerPresence();
+	private final SharedHealthController sharedHealth;
+	private final SharedFoodController sharedFood;
 	private final GameplayTicker gameplayTicker = new GameplayTicker();
 	private final HudController hudController = new HudController();
 	private boolean started;
@@ -48,6 +50,8 @@ public final class ServerRuntime implements AutoCloseable {
 		this.server = Objects.requireNonNull(server, "server");
 		this.worldRoot = server.getWorldPath(LevelResource.ROOT);
 		this.configDirectory = FabricLoader.getInstance().getConfigDir().resolve(SessionCore.MOD_ID);
+		this.sharedHealth = new SharedHealthController(server);
+		this.sharedFood = new SharedFoodController(server);
 	}
 
 	public void start() {
@@ -55,7 +59,6 @@ public final class ServerRuntime implements AutoCloseable {
 			return;
 		}
 		assertServerThread();
-		server.setDifficulty(Difficulty.PEACEFUL, true);
 		reconcileOnlinePlayers();
 
 		try {
@@ -91,6 +94,9 @@ public final class ServerRuntime implements AutoCloseable {
 		started = true;
 		if (gameService != null) {
 			hudController.reconcile(server, gameService, true);
+			sharedHealth.reconcileOnlineDuos(gameService.state());
+			sharedFood.reconcileOnlineDuos(gameService.state());
+			reconcilePendingPartnerDeaths();
 			for (ServerPlayer player : server.getPlayerList().getPlayers()) {
 				pendingNoticeDeliveries.add(player.getUUID());
 			}
@@ -122,15 +128,23 @@ public final class ServerRuntime implements AutoCloseable {
 	public void tick() {
 		assertServerThread();
 		if (!started) return;
-		reconcileOnlinePlayers();
-		if (gameService != null) {
-			gameplayTicker.tick(gameService, onlinePlayers.snapshot()).ifPresent(this::reportTickResult);
-			hudController.tick(server, gameService);
-			flushQueuedNoticeDeliveries();
-		}
-		if (checkpoints != null) {
-			GameService.CheckpointResult result = checkpoints.onTick(System.nanoTime());
-			if (result.faulted()) SessionCore.LOGGER.error("SessionCore checkpoint failed: {}", result.message());
+		try {
+			reconcileOnlinePlayers();
+			if (gameService != null) {
+				if (!gameService.isFaulted()) {
+					sharedHealth.reconcileQueuedPlayers(gameService.state());
+					sharedFood.reconcileQueuedPlayers(gameService.state());
+				}
+				gameplayTicker.tick(gameService, onlinePlayers.snapshot()).ifPresent(this::reportTickResult);
+				hudController.tick(server, gameService);
+				flushQueuedNoticeDeliveries();
+			}
+			if (checkpoints != null) {
+				GameService.CheckpointResult result = checkpoints.onTick(System.nanoTime());
+				if (result.faulted()) SessionCore.LOGGER.error("SessionCore checkpoint failed: {}", result.message());
+			}
+		} finally {
+			sharedHealth.finishServerTick();
 		}
 	}
 
@@ -140,12 +154,20 @@ public final class ServerRuntime implements AutoCloseable {
 		if (gameService != null) {
 			hudController.reconcile(server, gameService, true);
 			pendingNoticeDeliveries.add(playerId);
+			reconcilePendingPartnerDeath(playerId);
+			if (!gameService.isFaulted()) {
+				reconcileLinkedHealth();
+				sharedHealth.queueReconciliation(playerId);
+				sharedFood.queueReconciliation(playerId);
+			}
 		}
 	}
 
 	public void playerDisconnected(UUID playerId) {
 		assertServerThread();
 		onlinePlayers.playerDisconnected(Objects.requireNonNull(playerId, "playerId"));
+		sharedHealth.playerDisconnected(playerId);
+		sharedFood.playerDisconnected(playerId);
 		pendingNoticeDeliveries.remove(playerId);
 		hudController.remove(playerId);
 	}
@@ -155,7 +177,64 @@ public final class ServerRuntime implements AutoCloseable {
 		if (gameService != null) {
 			hudController.reconcile(server, gameService, true);
 			pendingNoticeDeliveries.add(player.getUUID());
+			if (!gameService.isFaulted()) {
+				reconcileLinkedHealth();
+				sharedHealth.queueReconciliation(player.getUUID());
+				sharedFood.queueReconciliation(player.getUUID());
+			}
 		}
+	}
+
+	public void captureHealthBeforeDamage(ServerPlayer player) {
+		assertServerThread();
+		if (gameService != null && !gameService.isFaulted()) {
+			sharedHealth.captureBeforeDamage(player, gameService.state());
+		}
+	}
+
+	public void applyObservedHealthDamage(ServerPlayer player) {
+		assertServerThread();
+		if (gameService != null && !gameService.isFaulted()) {
+			sharedHealth.applyObservedDamage(player, gameService.state());
+		}
+	}
+
+	public void applyObservedHealing(ServerPlayer player, float healthBefore, float healthAfter, boolean natural) {
+		assertServerThread();
+		if (gameService != null && !gameService.isFaulted()) {
+			boolean regenerationSuppressed = sharedHealth.applyObservedHealing(player, healthBefore, healthAfter,
+					natural, gameService.state());
+			if (regenerationSuppressed) sharedFood.suppressNaturalRegenerationExhaustion(player);
+		}
+	}
+
+	public void beforePlayerFoodTick(ServerPlayer player) {
+		assertServerThread();
+		if (gameService != null && !gameService.isFaulted()) sharedFood.beforePlayerTick(player, gameService.state());
+	}
+
+	public void afterPlayerFoodTick(ServerPlayer player) {
+		assertServerThread();
+		if (gameService != null && !gameService.isFaulted()) sharedFood.afterPlayerTick(player, gameService.state());
+	}
+
+	public void afterFoodConsumed(ServerPlayer player) {
+		assertServerThread();
+		if (gameService != null && !gameService.isFaulted()) sharedFood.afterFoodConsumed(player, gameService.state());
+	}
+
+	public void reconcileLinkedHealth() {
+		assertServerThread();
+		if (gameService != null && !gameService.isFaulted()) {
+			sharedHealth.reconcileOnlineDuos(gameService.state());
+			sharedFood.reconcileOnlineDuos(gameService.state());
+		}
+	}
+
+	public void resetLinkedVitalRuntimeState() {
+		assertServerThread();
+		sharedHealth.resetTransientState();
+		sharedFood.clear();
 	}
 
 	public void playerDied(ServerPlayer player, DamageSource damageSource) {
@@ -187,6 +266,7 @@ public final class ServerRuntime implements AutoCloseable {
 			return;
 		}
 		if (result.committed()) {
+			reconcilePendingPartnerDeaths();
 			String hudOutcome;
 			try {
 				hudController.reconcile(server, gameService, true);
@@ -210,6 +290,32 @@ public final class ServerRuntime implements AutoCloseable {
 		}
 	}
 
+	private void reconcilePendingPartnerDeaths() {
+		assertServerThread();
+		if (gameService == null || gameService.isFaulted() || minecraftEffects == null) return;
+		for (PendingPartnerDeath marker : java.util.List.copyOf(gameService.state().pendingPartnerDeaths().values())) {
+			if (server.getPlayerList().getPlayer(marker.targetId()) != null) reconcilePendingPartnerDeath(marker.targetId());
+		}
+	}
+
+	private void reconcilePendingPartnerDeath(UUID targetId) {
+		assertServerThread();
+		if (gameService == null || gameService.isFaulted() || minecraftEffects == null) return;
+		PendingPartnerDeath marker = gameService.state().pendingPartnerDeaths().get(targetId);
+		if (marker == null) return;
+		try {
+			if (!minecraftEffects.reconcilePendingPartnerDeath(marker, gameService.state())) return;
+			GameService.ActionResult result = gameService.execute(new GameAction.ReconcilePartnerDeath(targetId, marker.eventId()),
+					new com.decalf.sessioncore.domain.DecisionContext(configSnapshot.gameplay()), null);
+			if (result.runtimeFaulted()) {
+				SessionCore.LOGGER.error("Partner-death marker {} remains pending because reconciliation save failed: {}",
+						marker.eventId(), result.message());
+			}
+		} catch (RuntimeException failure) {
+			SessionCore.LOGGER.error("Could not reconcile pending partner death {} for {}", marker.eventId(), targetId, failure);
+		}
+	}
+
 	public String lastDeathEffectOutcome() { return lastDeathEffectOutcome; }
 
 	public String unresolvedDeathDiagnostic() { return unresolvedDeathDiagnostic; }
@@ -227,11 +333,13 @@ public final class ServerRuntime implements AutoCloseable {
 		for (ServerPlayer player : server.getPlayerList().getPlayers()) {
 			pendingNoticeDeliveries.add(player.getUUID());
 		}
+		reconcilePendingPartnerDeaths();
+		reconcileLinkedHealth();
 		if (gameService.lastCriticalAction().map(last -> last.action() instanceof GameAction.PlayerDied).orElse(false)) {
 			if (lastDeathEffectOutcome.startsWith("none")) {
-				lastDeathEffectOutcome = "recovered; HUD/notices queued; forced death not replayed; producer review required";
+				lastDeathEffectOutcome = "recovered; HUD/notices queued; pending partner-death markers reconciled idempotently";
 			} else {
-				lastDeathEffectOutcome += "; notices queued; forced death not replayed; producer review required";
+				lastDeathEffectOutcome += "; notices queued; pending partner-death markers reconciled idempotently";
 			}
 		}
 	}
@@ -326,6 +434,8 @@ public final class ServerRuntime implements AutoCloseable {
 		minecraftEffects = null;
 		pendingNoticeAcknowledgements.clear();
 		pendingNoticeDeliveries.clear();
+		sharedHealth.clear();
+		sharedFood.clear();
 		checkpoints = null;
 		startupDiagnostic = null;
 		lastDeathEffectOutcome = "none";

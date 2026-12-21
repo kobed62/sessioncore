@@ -9,6 +9,7 @@ public final class GameEngine {
 	private final TimeRules timeRules;
 	private final DeathRules deathRules;
 	private final NoticeRules noticeRules;
+	private final PartnerDeathRules partnerDeathRules = new PartnerDeathRules();
 
 	public GameEngine() {
 		this(new SessionRules(), new DuoRules(), new ClockRules(), new TimeRules(), new DeathRules(), new NoticeRules());
@@ -40,6 +41,7 @@ public final class GameEngine {
 			case GameAction.UnpairPlayer unpair -> duoRules.unpair(state, unpair);
 			case GameAction.PlayerDied death -> deathRules.playerDied(state, death);
 			case GameAction.AcknowledgeNotices acknowledge -> noticeRules.acknowledge(state, acknowledge);
+			case GameAction.ReconcilePartnerDeath reconcile -> partnerDeathRules.reconcile(state, reconcile);
 		};
 	}
 }

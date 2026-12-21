@@ -4,6 +4,7 @@ import com.decalf.sessioncore.domain.Duo;
 import com.decalf.sessioncore.domain.EliminationPolicy;
 import com.decalf.sessioncore.domain.GameState;
 import com.decalf.sessioncore.domain.Notice;
+import com.decalf.sessioncore.domain.PendingPartnerDeath;
 import com.decalf.sessioncore.domain.RoleKind;
 import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.SessionSettings;
@@ -26,7 +27,7 @@ import java.util.Set;
 import java.util.UUID;
 
 public final class StateCodec {
-	public static final int SCHEMA_VERSION = 2;
+	public static final int SCHEMA_VERSION = 3;
 
 	public String encode(GameState state) {
 		if (state == null) {
@@ -58,6 +59,11 @@ public final class StateCodec {
 						}
 					});
 			writer.endObject();
+			writer.name("pendingPartnerDeaths").beginArray();
+			state.pendingPartnerDeaths().values().stream()
+					.sorted(Comparator.comparing(marker -> marker.targetId().toString()))
+					.forEach(marker -> writePendingDeath(writer, marker));
+			writer.endArray();
 			writer.endObject();
 			writer.flush();
 		} catch (IOException failure) {
@@ -133,6 +139,19 @@ public final class StateCodec {
 		}
 	}
 
+	private void writePendingDeath(JsonWriter writer, PendingPartnerDeath marker) {
+		try {
+			writer.beginObject();
+			writer.name("eventId").value(marker.eventId().toString());
+			writer.name("duoId").value(marker.duoId().toString());
+			writer.name("victimId").value(marker.victimId().toString());
+			writer.name("targetId").value(marker.targetId().toString());
+			writer.endObject();
+		} catch (IOException failure) {
+			throw new IllegalStateException("Could not encode pending partner death", failure);
+		}
+	}
+
 	private GameState readRoot(JsonReader reader) throws IOException {
 		requireToken(reader, JsonToken.BEGIN_OBJECT, "$", "expected an object");
 		reader.beginObject();
@@ -144,6 +163,7 @@ public final class StateCodec {
 		SessionSettings settings = null;
 		List<Duo> duos = null;
 		Map<UUID, List<Notice>> notices = null;
+		Map<UUID, PendingPartnerDeath> pendingDeaths = null;
 		while (reader.hasNext()) {
 			String name = nextField(reader, fields, "$");
 			switch (name) {
@@ -154,11 +174,12 @@ public final class StateCodec {
 				case "roundSettings" -> settings = readSettings(reader);
 				case "duos" -> duos = readDuos(reader);
 				case "noticesByPlayer" -> notices = readNotices(reader);
+				case "pendingPartnerDeaths" -> pendingDeaths = readPendingDeaths(reader);
 				default -> throw invalid(name, "unknown field");
 			}
 		}
 		reader.endObject();
-		if (schemaVersion != 1 && schemaVersion != SCHEMA_VERSION) {
+		if (schemaVersion != 1 && schemaVersion != 2 && schemaVersion != SCHEMA_VERSION) {
 			throw new StateCodecException(
 					StateCodecException.Kind.UNSUPPORTED_SCHEMA,
 					"schemaVersion",
@@ -166,10 +187,11 @@ public final class StateCodec {
 			);
 		}
 		requireFields(fields, Set.of("schemaVersion", "revision", "phase", "sessionNumber", "roundSettings", "duos"), "$");
-		if (schemaVersion == SCHEMA_VERSION && notices == null) throw invalid("noticesByPlayer", "missing required field");
+		if (schemaVersion >= 2 && notices == null) throw invalid("noticesByPlayer", "missing required field");
+		if (schemaVersion == SCHEMA_VERSION && pendingDeaths == null) throw invalid("pendingPartnerDeaths", "missing required field");
 		try {
 			return GameState.create(revision, phase, sessionNumber, settings, duos,
-					notices == null ? Map.of() : notices);
+					notices == null ? Map.of() : notices, pendingDeaths == null ? Map.of() : pendingDeaths);
 		} catch (IllegalArgumentException | NullPointerException failure) {
 			throw new StateCodecException(
 					StateCodecException.Kind.INVALID_STATE,
@@ -178,6 +200,42 @@ public final class StateCodec {
 					failure
 			);
 		}
+	}
+
+	private Map<UUID, PendingPartnerDeath> readPendingDeaths(JsonReader reader) throws IOException {
+		String path = "pendingPartnerDeaths";
+		requireToken(reader, JsonToken.BEGIN_ARRAY, path, "expected an array");
+		reader.beginArray();
+		Map<UUID, PendingPartnerDeath> result = new HashMap<>();
+		int index = 0;
+		while (reader.hasNext()) {
+			String itemPath = path + "[" + index++ + "]";
+			requireToken(reader, JsonToken.BEGIN_OBJECT, itemPath, "expected an object");
+			reader.beginObject();
+			Set<String> fields = new HashSet<>();
+			UUID eventId = null, duoId = null, victimId = null, targetId = null;
+			while (reader.hasNext()) {
+				String name = nextField(reader, fields, itemPath);
+				switch (name) {
+					case "eventId" -> eventId = readUuid(reader, itemPath + ".eventId");
+					case "duoId" -> duoId = readUuid(reader, itemPath + ".duoId");
+					case "victimId" -> victimId = readUuid(reader, itemPath + ".victimId");
+					case "targetId" -> targetId = readUuid(reader, itemPath + ".targetId");
+					default -> throw invalid(itemPath + "." + name, "unknown field");
+				}
+			}
+			reader.endObject();
+			requireFields(fields, Set.of("eventId", "duoId", "victimId", "targetId"), itemPath);
+			try {
+				PendingPartnerDeath marker = new PendingPartnerDeath(eventId, duoId, victimId, targetId);
+				if (result.putIfAbsent(targetId, marker) != null) throw invalid(itemPath + ".targetId", "duplicate pending target");
+			} catch (IllegalArgumentException | NullPointerException failure) {
+				throw new StateCodecException(StateCodecException.Kind.INVALID_STATE, itemPath,
+						"Invalid pending partner death: " + failure.getMessage(), failure);
+			}
+		}
+		reader.endArray();
+		return Map.copyOf(result);
 	}
 
 	private Map<UUID, List<Notice>> readNotices(JsonReader reader) throws IOException {

@@ -18,11 +18,17 @@ public record GameState(
 		int sessionNumber,
 		SessionSettings settings,
 		Map<UUID, Duo> duos,
-		Map<UUID, java.util.List<Notice>> noticesByPlayer
+		Map<UUID, java.util.List<Notice>> noticesByPlayer,
+		Map<UUID, PendingPartnerDeath> pendingPartnerDeaths
 ) {
 	public GameState(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
 			Map<UUID, Duo> duos) {
-		this(revision, phase, sessionNumber, settings, duos, Map.of());
+		this(revision, phase, sessionNumber, settings, duos, Map.of(), Map.of());
+	}
+
+	public GameState(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
+			Map<UUID, Duo> duos, Map<UUID, java.util.List<Notice>> noticesByPlayer) {
+		this(revision, phase, sessionNumber, settings, duos, noticesByPlayer, Map.of());
 	}
 
 	public GameState {
@@ -42,6 +48,7 @@ public record GameState(
 		Objects.requireNonNull(settings, "settings");
 		Objects.requireNonNull(duos, "duos");
 		Objects.requireNonNull(noticesByPlayer, "noticesByPlayer");
+		Objects.requireNonNull(pendingPartnerDeaths, "pendingPartnerDeaths");
 
 		Map<UUID, Duo> copiedDuos = new HashMap<>();
 		Set<UUID> members = new HashSet<>();
@@ -76,6 +83,14 @@ public record GameState(
 			copiedNotices.put(recipient, backlog);
 		}
 		noticesByPlayer = Map.copyOf(copiedNotices);
+		Map<UUID, PendingPartnerDeath> copiedPendingDeaths = new HashMap<>();
+		for (Map.Entry<UUID, PendingPartnerDeath> entry : pendingPartnerDeaths.entrySet()) {
+			UUID target = Objects.requireNonNull(entry.getKey(), "pending death target");
+			PendingPartnerDeath pending = Objects.requireNonNull(entry.getValue(), "pending partner death");
+			if (!target.equals(pending.targetId())) throw new IllegalArgumentException("Pending death key must match target UUID");
+			if (copiedPendingDeaths.putIfAbsent(target, pending) != null) throw new IllegalArgumentException("Duplicate pending death target");
+		}
+		pendingPartnerDeaths = Map.copyOf(copiedPendingDeaths);
 	}
 
 	public static GameState empty(SessionSettings settings) {
@@ -102,12 +117,18 @@ public record GameState(
 
 	public static GameState create(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
 			Collection<Duo> duos, Map<UUID, java.util.List<Notice>> noticesByPlayer) {
+		return create(revision, phase, sessionNumber, settings, duos, noticesByPlayer, Map.of());
+	}
+
+	public static GameState create(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
+			Collection<Duo> duos, Map<UUID, java.util.List<Notice>> noticesByPlayer,
+			Map<UUID, PendingPartnerDeath> pendingPartnerDeaths) {
 		Objects.requireNonNull(duos, "duos");
 		Map<UUID, Duo> duosById = new HashMap<>();
 		for (Duo duo : duos) {
 			Objects.requireNonNull(duo, "duo");
 			if (duosById.putIfAbsent(duo.id(), duo) != null) throw new IllegalArgumentException("Duo IDs must be unique");
 		}
-		return new GameState(revision, phase, sessionNumber, settings, duosById, noticesByPlayer);
+		return new GameState(revision, phase, sessionNumber, settings, duosById, noticesByPlayer, pendingPartnerDeaths);
 	}
 }
