@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "tasks": [
+    {
+      "id": "silent_sabotage",
+      "title": "Silent Sabotage",
+      "description": "Cause an environmental death or lure an opposing participant into a trap. A producer settles this subjective task manually.",
+      "trigger": { "type": "MANUAL" },
+      "rewardSeconds": 3600,
+      "penaltySeconds": 1800
+    },
+    {
+      "id": "duel",
+      "title": "Duel",
+      "description": "Kill an opposing participant directly or with a credited projectile.",
+      "trigger": { "type": "PVP_KILL", "count": 1 },
+      "rewardSeconds": 3600,
+      "penaltySeconds": 1800
+    },
+    {
+      "id": "explorer",
+      "title": "Explorer",
+      "description": "Enter a badlands biome during this session.",
+      "trigger": { "type": "VISIT_BIOME", "biomes": ["minecraft:badlands"] },
+      "rewardSeconds": 1800,
+      "penaltySeconds": 900
+    }
+  ]
+}

@@ -5,12 +5,14 @@ import java.util.UUID;
 import java.util.Set;
 import java.util.Optional;
 import java.util.OptionalLong;
+import com.decalf.sessioncore.domain.task.TaskOutcome;
 
 public sealed interface GameAction
 		permits GameAction.PairPlayers, GameAction.StartSession, GameAction.PauseSession,
 		GameAction.ResumeSession, GameAction.EndSession, GameAction.AdvanceTick,
 		GameAction.AdjustTime, GameAction.UnpairPlayer, GameAction.PlayerDied, GameAction.AcknowledgeNotices,
-		GameAction.ReconcilePartnerDeath {
+		GameAction.ReconcilePartnerDeath, GameAction.AssignTask, GameAction.RerollTask, GameAction.SettleTask,
+		GameAction.BiomeObserved {
 
 	record PairPlayers(UUID duoId, UUID playerA, UUID playerB, OptionalLong initialBalanceTicks) implements GameAction {
 		public PairPlayers(UUID duoId, UUID playerA, UUID playerB) {
@@ -59,6 +61,40 @@ public sealed interface GameAction
 		public ReconcilePartnerDeath {
 			Objects.requireNonNull(targetId, "targetId");
 			Objects.requireNonNull(eventId, "eventId");
+		}
+	}
+
+	record AssignTask(UUID duoId, UUID assignmentId) implements GameAction {
+		public AssignTask {
+			Objects.requireNonNull(duoId, "duoId");
+			Objects.requireNonNull(assignmentId, "assignmentId");
+		}
+	}
+
+	record RerollTask(UUID duoId, UUID expectedAssignmentId, UUID replacementAssignmentId) implements GameAction {
+		public RerollTask {
+			Objects.requireNonNull(duoId, "duoId");
+			Objects.requireNonNull(expectedAssignmentId, "expectedAssignmentId");
+			Objects.requireNonNull(replacementAssignmentId, "replacementAssignmentId");
+		}
+	}
+
+	record SettleTask(UUID duoId, UUID expectedAssignmentId, TaskOutcome outcome) implements GameAction {
+		public SettleTask {
+			Objects.requireNonNull(duoId, "duoId");
+			Objects.requireNonNull(expectedAssignmentId, "expectedAssignmentId");
+			Objects.requireNonNull(outcome, "outcome");
+		}
+	}
+
+	/** A biome key sampled for an online player by the server adapter. */
+	record BiomeObserved(UUID playerId, String biomeKey) implements GameAction {
+		public BiomeObserved {
+			Objects.requireNonNull(playerId, "playerId");
+			Objects.requireNonNull(biomeKey, "biomeKey");
+			if (!biomeKey.matches("[a-z0-9_.-]+:[a-z0-9/._-]+")) {
+				throw new IllegalArgumentException("Biome key must be a normalized namespaced identifier");
+			}
 		}
 	}
 

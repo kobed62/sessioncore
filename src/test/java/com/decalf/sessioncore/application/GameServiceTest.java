@@ -1,6 +1,11 @@
 package com.decalf.sessioncore.application;
 
 import com.decalf.sessioncore.domain.*;
+import com.decalf.sessioncore.domain.task.TaskCatalog;
+import com.decalf.sessioncore.domain.task.TaskDefinition;
+import com.decalf.sessioncore.domain.task.TriggerSpec;
+import com.decalf.sessioncore.domain.task.TaskAssignment;
+import com.decalf.sessioncore.domain.task.TaskStatus;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -176,7 +181,7 @@ class GameServiceTest {
 		FakeStore store = new FakeStore();
 		GameService service = service(initial, store, EffectSink.noop(), AuditSink.noop());
 		store.failure = new StateStore.Uncertain("rename unknown", Optional.empty());
-		service.execute(new GameAction.StartSession(), DecisionContext.usingCurrentSettings(initial), ACTOR);
+		service.execute(new GameAction.StartSession(), new DecisionContext(initial.settings(), taskCatalog()), ACTOR);
 		GameState activeCandidate = service.pendingCandidate().orElseThrow();
 		store.failure = null;
 		store.loadResult = new StateStore.Loaded(activeCandidate, false, Optional.empty(), Optional.empty());
@@ -265,6 +270,67 @@ class GameServiceTest {
 	}
 
 	@Test
+	void failedAtomicPvpDeathCommitDoesNotPublishVictimPenaltyOrTaskReward() {
+		SessionSettings settings = SessionSettings.fromSeconds(4, 10, 4, 2, 1, false,
+				EliminationPolicy.STATUS_ONLY, RoleKind.BOOGEYMAN);
+		UUID victimDuoId = UUID.randomUUID();
+		UUID victim = UUID.randomUUID();
+		UUID victimPartner = UUID.randomUUID();
+		UUID attackerDuoId = UUID.randomUUID();
+		UUID attacker = UUID.randomUUID();
+		UUID attackerPartner = UUID.randomUUID();
+		Duo victimDuo = new Duo(victimDuoId, victim, victimPartner, 100);
+		Duo attackerDuo = new Duo(attackerDuoId, attacker, attackerPartner, 100);
+		TaskAssignment task = new TaskAssignment(UUID.randomUUID(), attackerDuoId, 1,
+				new TaskDefinition("pvp", "PvP", "Win player kills", new TriggerSpec.PvpKill(1), 1, 0), TaskStatus.PENDING, 0);
+		GameState initial = new GameState(0, SessionPhase.ACTIVE, 1, settings,
+				java.util.Map.of(victimDuoId, victimDuo, attackerDuoId, attackerDuo),
+				java.util.Map.of(attackerDuoId, task), java.util.Map.of(), java.util.Map.of());
+		FakeStore store = new FakeStore();
+		store.failure = new StateStore.Uncommitted("disk unavailable");
+		int[] appliedEffects = {0};
+		GameService service = service(initial, store, (action, before, committed) -> appliedEffects[0]++, AuditSink.noop());
+		GameAction.PlayerDied death = new GameAction.PlayerDied(UUID.randomUUID(), victim, GameAction.DeathCause.PLAYER,
+				Optional.of(attacker), GameAction.DeathOrigin.NATURAL, java.util.Set.of());
+
+		GameService.ActionResult result = service.execute(death, DecisionContext.usingCurrentSettings(initial), ACTOR);
+
+		assertTrue(result.runtimeFaulted());
+		assertEquals(100, service.state().duos().get(victimDuoId).remainingTicks());
+		assertEquals(100, service.state().duos().get(attackerDuoId).remainingTicks());
+		assertEquals(0, service.state().taskAssignmentsByDuo().get(attackerDuoId).progress());
+		GameState candidate = result.pendingCandidate().orElseThrow();
+		assertEquals(80, candidate.duos().get(victimDuoId).remainingTicks());
+		assertEquals(120, candidate.duos().get(attackerDuoId).remainingTicks());
+		assertEquals(TaskStatus.COMPLETE, candidate.taskAssignmentsByDuo().get(attackerDuoId).status());
+		assertEquals(0, appliedEffects[0]);
+	}
+
+	@Test
+	void failedBiomeTaskCommitDoesNotPublishRewardOrCompletion() {
+		SessionSettings settings = SessionSettings.fromSeconds(4, 10, 4, 2, 1, false,
+				EliminationPolicy.STATUS_ONLY, RoleKind.BOOGEYMAN);
+		UUID first = UUID.randomUUID();
+		UUID second = UUID.randomUUID();
+		TaskAssignment task = new TaskAssignment(UUID.randomUUID(), DUO, 1,
+				new TaskDefinition("visit", "Visit", "Visit the badlands",
+						new TriggerSpec.VisitBiome(java.util.Set.of("minecraft:badlands")), 1, 0), TaskStatus.PENDING, 0);
+		GameState initial = new GameState(0, SessionPhase.ACTIVE, 1, settings,
+				java.util.Map.of(DUO, new Duo(DUO, first, second, 100)),
+				java.util.Map.of(DUO, task), java.util.Map.of(), java.util.Map.of());
+		FakeStore store = new FakeStore();
+		store.failure = new StateStore.Uncommitted("disk unavailable");
+		GameService service = service(initial, store, EffectSink.noop(), AuditSink.noop());
+		GameService.ActionResult result = service.execute(new GameAction.BiomeObserved(first, "minecraft:badlands"),
+				DecisionContext.usingCurrentSettings(initial), null);
+		assertTrue(result.runtimeFaulted());
+		assertEquals(100, service.state().duos().get(DUO).remainingTicks());
+		assertEquals(TaskStatus.PENDING, service.state().taskAssignmentsByDuo().get(DUO).status());
+		assertEquals(120, result.pendingCandidate().orElseThrow().duos().get(DUO).remainingTicks());
+		assertEquals(TaskStatus.COMPLETE, result.pendingCandidate().orElseThrow().taskAssignmentsByDuo().get(DUO).status());
+	}
+
+	@Test
 	void recoveredDeathRetainsEffectMetadataWithoutReplayingIt() {
 		SessionSettings settings = SessionSettings.fromSeconds(4, 10, 4, 2, 1, false,
 				EliminationPolicy.STATUS_ONLY, RoleKind.BOOGEYMAN);
@@ -342,6 +408,11 @@ class GameServiceTest {
 
 	private static GameState initial() { return GameState.empty(SessionSettings.defaults()); }
 	private static DecisionContext context() { return DecisionContext.usingCurrentSettings(initial()); }
+
+	private static TaskCatalog taskCatalog() {
+		return new TaskCatalog(List.of(new TaskDefinition("test_task", "Test task", "A test assignment",
+				new TriggerSpec.Manual(), 10, 5)));
+	}
 
 	private static final class FakeStore implements StateStore {
 		int commits;

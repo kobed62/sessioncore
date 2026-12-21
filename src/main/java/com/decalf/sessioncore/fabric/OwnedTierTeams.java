@@ -37,6 +37,11 @@ final class OwnedTierTeams {
 			if (existing != null && isOwned(existing, tier)) owned.put(tier, existing);
 			else if (existing != null) warnCollision(name);
 		}
+		configure(enabled);
+	}
+
+	void configure(boolean enabled) {
+		if (scoreboard == null) return;
 		if (enabled) {
 			for (LifeTier tier : LifeTier.values()) {
 				if (owned.containsKey(tier)) continue;

@@ -62,6 +62,7 @@ class ConfigLoaderTest {
 		assertEquals(RoleKind.BOOGEYMAN, snapshot.gameplay().roleKind());
 		assertEquals(HudMode.ACTION_BAR, snapshot.presentation().hud());
 		assertEquals(60, snapshot.storage().checkpointSeconds());
+		assertEquals(3, snapshot.taskCatalog().definitions().size());
 	}
 
 	@Test
@@ -72,6 +73,36 @@ class ConfigLoaderTest {
 
 		assertEquals(864_000, snapshot.gameplay().initialBalanceTicks());
 		assertTrue(snapshot.gameplay().tickOfflineDuos());
+	}
+
+	@Test
+	void invalidTaskCatalogRejectsTheCombinedReloadCandidateWithoutChangingEitherFile() throws IOException {
+		ConfigLoader loader = new ConfigLoader(configDirectory);
+		ConfigSnapshot active = loader.load();
+		Files.writeString(loader.configFile(), VALID_CONFIG.replace("86400", "43200"));
+		Path tasksFile = configDirectory.resolve("tasks.json");
+		String invalidTasks = "{\"schemaVersion\":2}";
+		Files.writeString(tasksFile, invalidTasks);
+
+		assertThrows(ConfigLoadException.class, loader::load);
+		assertEquals(1_728_000, active.gameplay().initialBalanceTicks());
+		assertEquals(VALID_CONFIG.replace("86400", "43200"), Files.readString(loader.configFile()));
+		assertEquals(invalidTasks, Files.readString(tasksFile));
+	}
+
+	@Test
+	void reloadCandidateReadsEditedTasksFileAndLeavesPreviouslyPublishedSnapshotFrozen() throws IOException {
+		ConfigLoader loader = new ConfigLoader(configDirectory);
+		ConfigSnapshot active = loader.load();
+		Path tasksFile = configDirectory.resolve("tasks.json");
+		String editedJson = Files.readString(tasksFile).replace("Silent Sabotage", "Sabotage Reloaded");
+		Files.writeString(tasksFile, editedJson);
+
+		ConfigSnapshot candidate = loader.load();
+
+		assertEquals("Silent Sabotage", active.taskCatalog().definitions().getFirst().title());
+		assertEquals("Sabotage Reloaded", candidate.taskCatalog().definitions().getFirst().title());
+		assertFalse(active.taskCatalog().equals(candidate.taskCatalog()));
 	}
 
 	@Test

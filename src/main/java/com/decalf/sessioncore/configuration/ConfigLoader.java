@@ -1,5 +1,6 @@
 package com.decalf.sessioncore.configuration;
 
+import com.decalf.sessioncore.domain.task.TaskCatalog;
 import com.decalf.sessioncore.domain.EliminationPolicy;
 import com.decalf.sessioncore.domain.RoleKind;
 import com.decalf.sessioncore.domain.SessionSettings;
@@ -23,9 +24,18 @@ public final class ConfigLoader {
 	private static final String DEFAULT_RESOURCE = "/defaults/config.json";
 
 	private final Path configFile;
+	private final Path configDirectory;
+	private final Set<String> knownBiomeKeys;
 
 	public ConfigLoader(Path configDirectory) {
-		this.configFile = configDirectory.toAbsolutePath().normalize().resolve("config.json");
+		this(configDirectory, null);
+	}
+
+	/** Pass the live server registry keys to validate biome triggers against the actual loaded world. */
+	public ConfigLoader(Path configDirectory, Set<String> knownBiomeKeys) {
+		this.configDirectory = configDirectory.toAbsolutePath().normalize();
+		this.configFile = this.configDirectory.resolve("config.json");
+		this.knownBiomeKeys = knownBiomeKeys == null ? null : Set.copyOf(knownBiomeKeys);
 	}
 
 	public ConfigSnapshot load() {
@@ -110,7 +120,10 @@ public final class ConfigLoader {
 		if (schemaVersion != SUPPORTED_SCHEMA_VERSION) {
 			throw error("schemaVersion", "unsupported schema version " + schemaVersion);
 		}
-		return new ConfigSnapshot(gameplay, presentation, storage);
+		TaskCatalog taskCatalog = knownBiomeKeys == null
+				? new TaskCatalogLoader(configDirectory).load()
+				: new TaskCatalogLoader(configDirectory, knownBiomeKeys).load();
+		return new ConfigSnapshot(gameplay, presentation, storage, taskCatalog);
 	}
 
 	private SessionSettings readGameplay(JsonReader reader) throws IOException {

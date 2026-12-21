@@ -6,6 +6,10 @@ import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.SessionSettings;
 import com.decalf.sessioncore.domain.Notice;
 import com.decalf.sessioncore.domain.PendingPartnerDeath;
+import com.decalf.sessioncore.domain.task.TaskAssignment;
+import com.decalf.sessioncore.domain.task.TaskDefinition;
+import com.decalf.sessioncore.domain.task.TaskStatus;
+import com.decalf.sessioncore.domain.task.TriggerSpec;
 import com.decalf.sessioncore.domain.GameAction;
 import org.junit.jupiter.api.Test;
 
@@ -100,7 +104,7 @@ class StateCodecTest {
 
 		String json = codec.encode(GameState.empty(SessionSettings.defaults()));
 		StateCodecException failure = assertThrows(
-			StateCodecException.class, () -> codec.decode(json.replace("\"schemaVersion\": 3", "\"schemaVersion\": 4"))
+			StateCodecException.class, () -> codec.decode(json.replace("\"schemaVersion\": 4", "\"schemaVersion\": 5"))
 		);
 		assertEquals(StateCodecException.Kind.UNSUPPORTED_SCHEMA, failure.kind());
 	}
@@ -117,16 +121,22 @@ class StateCodecTest {
 		assertTrue(json.contains("\"penaltyTicks\": 20"));
 
 		String legacy = codec.encode(GameState.empty(SessionSettings.defaults()))
-				.replace("\"schemaVersion\": 3", "\"schemaVersion\": 1")
+				.replace("\"schemaVersion\": 4", "\"schemaVersion\": 1")
+				.replace("  \"taskAssignments\": [],\n", "")
 				.replace("  \"noticesByPlayer\": {\n  },\n", "")
 				.replace("  \"pendingPartnerDeaths\": [],\n", "");
 		GameState oldState = codec.decode(legacy);
 		assertTrue(oldState.noticesByPlayer().isEmpty());
 		assertTrue(oldState.pendingPartnerDeaths().isEmpty());
 		String schemaTwo = codec.encode(GameState.empty(SessionSettings.defaults()))
-				.replace("\"schemaVersion\": 3", "\"schemaVersion\": 2")
+				.replace("\"schemaVersion\": 4", "\"schemaVersion\": 2")
+				.replace("  \"taskAssignments\": [],\n", "")
 				.replace("  \"pendingPartnerDeaths\": [],\n", "");
 		assertTrue(codec.decode(schemaTwo).pendingPartnerDeaths().isEmpty());
+		String schemaThree = codec.encode(GameState.empty(SessionSettings.defaults()))
+				.replace("\"schemaVersion\": 4", "\"schemaVersion\": 3")
+				.replace("  \"taskAssignments\": [],\n", "");
+		assertTrue(codec.decode(schemaThree).taskAssignmentsByDuo().isEmpty());
 	}
 
 	@Test
@@ -143,6 +153,20 @@ class StateCodecTest {
 				+ "\",\n      \"targetId\": \"" + target + "\"\n    }\n  ]\n}");
 		assertEquals(StateCodecException.Kind.INVALID_STATE, assertThrows(StateCodecException.class,
 				() -> codec.decode(duplicate)).kind());
+	}
+
+	@Test
+	void roundTripsFrozenTaskAssignmentDefinitionAndProgress() {
+		Duo duo = duo("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000011",
+				"00000000-0000-0000-0000-000000000012", 100);
+		TaskDefinition definition = new TaskDefinition("explorer", "Explorer", "Visit a badlands biome",
+				new TriggerSpec.VisitBiome(java.util.Set.of("minecraft:badlands")), 1800, 900);
+		TaskAssignment assignment = new TaskAssignment(UUID.randomUUID(), duo.id(), 2, definition, TaskStatus.PENDING, 0);
+		GameState state = GameState.create(8, SessionPhase.PAUSED, 2, SessionSettings.defaults(), List.of(duo),
+				Map.of(duo.id(), assignment), Map.of(), Map.of());
+
+		assertEquals(state, codec.decode(codec.encode(state)));
+		assertEquals(definition, codec.decode(codec.encode(state)).taskAssignmentsByDuo().get(duo.id()).definition());
 	}
 
 	@Test

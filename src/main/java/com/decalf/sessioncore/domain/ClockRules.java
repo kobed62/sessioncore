@@ -5,6 +5,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import com.decalf.sessioncore.domain.task.TaskAssignment;
+import com.decalf.sessioncore.domain.task.TaskRules;
 
 public final class ClockRules {
 	public Transition advance(GameState state, Set<UUID> onlinePlayers) {
@@ -20,6 +22,7 @@ public final class ClockRules {
 		}
 
 		Map<UUID, Duo> changedDuos = null;
+		Set<UUID> eliminated = new java.util.HashSet<>();
 		boolean tierCrossed = false;
 		for (Duo duo : state.duos().values()) {
 			if (duo.remainingTicks() == 0 || (!state.settings().tickOfflineDuos()
@@ -29,13 +32,15 @@ public final class ClockRules {
 			if (nextTicks == duo.remainingTicks()) continue;
 			if (changedDuos == null) changedDuos = new HashMap<>(state.duos());
 			changedDuos.put(duo.id(), new Duo(duo.id(), duo.playerA(), duo.playerB(), nextTicks));
+			if (nextTicks == 0) eliminated.add(duo.id());
 			tierCrossed |= LifeTierRules.derive(duo.remainingTicks(), state.settings())
 					!= LifeTierRules.derive(nextTicks, state.settings());
 		}
 		if (changedDuos == null) return Transition.noChange(state, "No eligible duo clock changed");
 
+		Map<UUID, TaskAssignment> assignments = TaskRules.voidPendingAssignments(state.taskAssignmentsByDuo(), eliminated);
 		GameState next = new GameState(revision, state.phase(), state.sessionNumber(), state.settings(), changedDuos,
-				state.noticesByPlayer(), state.pendingPartnerDeaths());
+				assignments, state.noticesByPlayer(), state.pendingPartnerDeaths());
 		return tierCrossed
 				? Transition.accepted(next, "Clock advanced across a life tier")
 				: Transition.dirty(next, "Clock advanced");

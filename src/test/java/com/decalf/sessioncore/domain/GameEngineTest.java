@@ -4,6 +4,9 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.OptionalLong;
+import com.decalf.sessioncore.domain.task.TaskCatalog;
+import com.decalf.sessioncore.domain.task.TaskDefinition;
+import com.decalf.sessioncore.domain.task.TriggerSpec;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -115,6 +118,20 @@ class GameEngineTest {
 				DomainTestFixtures.DUO_ONE, DomainTestFixtures.PLAYER_A, DomainTestFixtures.PLAYER_B
 		), DomainTestFixtures.SETTINGS);
 		assertRejectedWithoutMutation(ended, result);
+	}
+
+	@Test
+	void pairingAfterEndUsesReloadedNextSessionMaximum() {
+		SessionSettings old = settings(300, 2_000, 1_000, 500);
+		SessionSettings next = settings(100, 1_000, 800, 400);
+		GameState ended = state(2, SessionPhase.ENDED, 1, old, List.of());
+		Transition accepted = apply(ended, new GameAction.PairPlayers(DomainTestFixtures.DUO_ONE,
+				DomainTestFixtures.PLAYER_A, DomainTestFixtures.PLAYER_B, OptionalLong.of(900)), next);
+		assertEquals(Transition.Outcome.ACCEPTED, accepted.outcome());
+		assertEquals(900, accepted.state().duos().get(DomainTestFixtures.DUO_ONE).remainingTicks());
+		Transition tooHigh = apply(ended, new GameAction.PairPlayers(DomainTestFixtures.DUO_ONE,
+				DomainTestFixtures.PLAYER_A, DomainTestFixtures.PLAYER_B, OptionalLong.of(1_100)), next);
+		assertEquals(Transition.Outcome.REJECTED, tooHigh.outcome());
 	}
 
 	@Test
@@ -233,7 +250,9 @@ class GameEngineTest {
 	}
 
 	private Transition apply(GameState state, GameAction action, SessionSettings nextSettings) {
-		return engine.apply(state, action, new DecisionContext(nextSettings));
+		return engine.apply(state, action, new DecisionContext(nextSettings, new TaskCatalog(List.of(
+				new TaskDefinition("test_task", "Test task", "A test assignment", new TriggerSpec.Manual(), 10, 5)
+		))));
 	}
 
 	private static GameState state(

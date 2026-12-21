@@ -10,6 +10,7 @@ import com.decalf.sessioncore.domain.LifeTierRules;
 import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.Transition;
 import com.decalf.sessioncore.domain.PlannedEffect;
+import com.decalf.sessioncore.domain.task.TaskAssignment;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -187,7 +188,8 @@ public final class GameService {
 			long checkpointRevision = visibleState.revision() > committedState.revision()
 					? visibleState.revision() : Math.incrementExact(committedState.revision());
 			candidate = new GameState(checkpointRevision, visibleState.phase(), visibleState.sessionNumber(),
-					visibleState.settings(), visibleState.duos(), visibleState.noticesByPlayer(), visibleState.pendingPartnerDeaths());
+					visibleState.settings(), visibleState.duos(), visibleState.taskAssignmentsByDuo(),
+					visibleState.noticesByPlayer(), visibleState.pendingPartnerDeaths());
 		} catch (RuntimeException invalid) {
 			fault = RuntimeFault.STORAGE_FAILED;
 			pendingCandidate = visibleState;
@@ -239,7 +241,8 @@ public final class GameService {
 			try {
 				paused = new GameState(Math.incrementExact(candidate.revision()),
 						SessionPhase.PAUSED, candidate.sessionNumber(),
-						candidate.settings(), candidate.duos(), candidate.noticesByPlayer(), candidate.pendingPartnerDeaths());
+						candidate.settings(), candidate.duos(), candidate.taskAssignmentsByDuo(),
+						candidate.noticesByPlayer(), candidate.pendingPartnerDeaths());
 			} catch (RuntimeException invalid) {
 				fault = RuntimeFault.STORAGE_FAILED;
 				return new RetryResult(RetryStatus.FAILED, "Could not construct PAUSED recovery state");
@@ -297,16 +300,54 @@ public final class GameService {
 	}
 
 	private static String auditActionType(GameAction action, GameState before, GameState after) {
+		if (action instanceof GameAction.AssignTask assign) {
+			TaskAssignment task = after.taskAssignmentsByDuo().get(assign.duoId());
+			return "AssignTask:duo=" + assign.duoId() + ":assignment=" + assign.assignmentId()
+					+ (task == null ? "" : ":definition=" + task.definition().id());
+		}
+		if (action instanceof GameAction.RerollTask reroll) {
+			TaskAssignment replacement = after.taskAssignmentsByDuo().get(reroll.duoId());
+			return "RerollTask:duo=" + reroll.duoId() + ":old=" + reroll.expectedAssignmentId()
+					+ (replacement == null ? "" : ":new=" + replacement.id() + ":definition=" + replacement.definition().id());
+		}
+		if (action instanceof GameAction.SettleTask settle) {
+			Duo beforeDuo = before.duos().get(settle.duoId());
+			Duo afterDuo = after.duos().get(settle.duoId());
+			return "SettleTask:duo=" + settle.duoId() + ":assignment=" + settle.expectedAssignmentId()
+					+ ":outcome=" + settle.outcome() + (beforeDuo == null || afterDuo == null ? ""
+						: ":balance=" + beforeDuo.remainingTicks() + "->" + afterDuo.remainingTicks());
+		}
+		if (action instanceof GameAction.EndSession) {
+			StringBuilder summary = new StringBuilder("EndSession:taskOutcomes=");
+			boolean first = true;
+			for (TaskAssignment task : after.taskAssignmentsByDuo().values()) {
+				TaskAssignment previous = before.taskAssignmentsByDuo().get(task.duoId());
+				if (previous == null || !previous.id().equals(task.id()) || previous.status() != task.status()) {
+					if (!first) summary.append(',');
+					summary.append(task.id()).append(':').append(task.status());
+					first = false;
+				}
+			}
+			return summary.toString();
+		}
 		if (action instanceof GameAction.PlayerDied death) {
 			Duo beforeDuo = findDuo(before, death.victimId());
 			if (beforeDuo != null) {
 				UUID partner = beforeDuo.playerA().equals(death.victimId()) ? beforeDuo.playerB() : beforeDuo.playerA();
 				Duo afterDuo = findDuo(after, death.victimId());
 				long afterTicks = afterDuo == null ? beforeDuo.remainingTicks() : afterDuo.remainingTicks();
+				String taskResult = after.taskAssignmentsByDuo().values().stream()
+						.filter(task -> {
+							TaskAssignment previous = before.taskAssignmentsByDuo().get(task.duoId());
+							return previous != null && previous.id().equals(task.id())
+									&& (previous.progress() != task.progress() || previous.status() != task.status());
+						}).map(task -> ":task=" + task.id() + ":progress=" + task.progress() + ":status=" + task.status())
+						.findFirst().orElse("");
 				return "PlayerDied:event=" + death.eventId() + ":victim=" + death.victimId()
 						+ ":partner=" + partner + ":cause=" + death.cause()
 						+ ":penalty=" + (beforeDuo.remainingTicks() - afterTicks)
-						+ ":balance=" + beforeDuo.remainingTicks() + "->" + afterTicks;
+						+ ":balance=" + beforeDuo.remainingTicks() + "->" + afterTicks
+						+ death.creditedPlayerId().map(id -> ":credited=" + id).orElse("") + taskResult;
 			}
 			return "PlayerDied:event=" + death.eventId() + ":victim=" + death.victimId() + ":cause=" + death.cause();
 		}

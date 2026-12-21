@@ -1,5 +1,7 @@
 package com.decalf.sessioncore.domain;
 
+import com.decalf.sessioncore.domain.task.TaskAssignment;
+
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -18,17 +20,24 @@ public record GameState(
 		int sessionNumber,
 		SessionSettings settings,
 		Map<UUID, Duo> duos,
+		Map<UUID, TaskAssignment> taskAssignmentsByDuo,
 		Map<UUID, java.util.List<Notice>> noticesByPlayer,
 		Map<UUID, PendingPartnerDeath> pendingPartnerDeaths
 ) {
 	public GameState(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
 			Map<UUID, Duo> duos) {
-		this(revision, phase, sessionNumber, settings, duos, Map.of(), Map.of());
+		this(revision, phase, sessionNumber, settings, duos, Map.of(), Map.of(), Map.of());
 	}
 
 	public GameState(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
 			Map<UUID, Duo> duos, Map<UUID, java.util.List<Notice>> noticesByPlayer) {
-		this(revision, phase, sessionNumber, settings, duos, noticesByPlayer, Map.of());
+		this(revision, phase, sessionNumber, settings, duos, Map.of(), noticesByPlayer, Map.of());
+	}
+
+	public GameState(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
+			Map<UUID, Duo> duos, Map<UUID, java.util.List<Notice>> noticesByPlayer,
+			Map<UUID, PendingPartnerDeath> pendingPartnerDeaths) {
+		this(revision, phase, sessionNumber, settings, duos, Map.of(), noticesByPlayer, pendingPartnerDeaths);
 	}
 
 	public GameState {
@@ -47,6 +56,7 @@ public record GameState(
 		}
 		Objects.requireNonNull(settings, "settings");
 		Objects.requireNonNull(duos, "duos");
+		Objects.requireNonNull(taskAssignmentsByDuo, "taskAssignmentsByDuo");
 		Objects.requireNonNull(noticesByPlayer, "noticesByPlayer");
 		Objects.requireNonNull(pendingPartnerDeaths, "pendingPartnerDeaths");
 
@@ -69,6 +79,17 @@ public record GameState(
 			}
 		}
 		duos = Map.copyOf(copiedDuos);
+		Map<UUID, TaskAssignment> copiedAssignments = new HashMap<>();
+		Set<UUID> assignmentIds = new HashSet<>();
+		for (Map.Entry<UUID, TaskAssignment> entry : taskAssignmentsByDuo.entrySet()) {
+			UUID duoId = Objects.requireNonNull(entry.getKey(), "task assignment duo key");
+			TaskAssignment assignment = Objects.requireNonNull(entry.getValue(), "task assignment");
+			if (!duoId.equals(assignment.duoId())) throw new IllegalArgumentException("Task assignment key must match its duo ID");
+			if (assignment.sessionNumber() > sessionNumber) throw new IllegalArgumentException("Task assignment belongs to a future session");
+			if (!assignmentIds.add(assignment.id())) throw new IllegalArgumentException("Task assignment IDs must be unique");
+			copiedAssignments.put(duoId, assignment);
+		}
+		taskAssignmentsByDuo = Map.copyOf(copiedAssignments);
 		Map<UUID, java.util.List<Notice>> copiedNotices = new HashMap<>();
 		Set<UUID> noticeIds = new HashSet<>();
 		for (Map.Entry<UUID, java.util.List<Notice>> entry : noticesByPlayer.entrySet()) {
@@ -123,12 +144,20 @@ public record GameState(
 	public static GameState create(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
 			Collection<Duo> duos, Map<UUID, java.util.List<Notice>> noticesByPlayer,
 			Map<UUID, PendingPartnerDeath> pendingPartnerDeaths) {
+		return create(revision, phase, sessionNumber, settings, duos, Map.of(), noticesByPlayer, pendingPartnerDeaths);
+	}
+
+	public static GameState create(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
+			Collection<Duo> duos, Map<UUID, TaskAssignment> taskAssignmentsByDuo,
+			Map<UUID, java.util.List<Notice>> noticesByPlayer,
+			Map<UUID, PendingPartnerDeath> pendingPartnerDeaths) {
 		Objects.requireNonNull(duos, "duos");
 		Map<UUID, Duo> duosById = new HashMap<>();
 		for (Duo duo : duos) {
 			Objects.requireNonNull(duo, "duo");
 			if (duosById.putIfAbsent(duo.id(), duo) != null) throw new IllegalArgumentException("Duo IDs must be unique");
 		}
-		return new GameState(revision, phase, sessionNumber, settings, duosById, noticesByPlayer, pendingPartnerDeaths);
+		return new GameState(revision, phase, sessionNumber, settings, duosById, taskAssignmentsByDuo,
+				noticesByPlayer, pendingPartnerDeaths);
 	}
 }

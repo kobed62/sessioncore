@@ -1,6 +1,7 @@
 package com.decalf.sessioncore.configuration;
 
 import com.decalf.sessioncore.domain.SessionSettings;
+import com.decalf.sessioncore.domain.task.TaskCatalog;
 
 import java.util.Objects;
 
@@ -8,11 +9,13 @@ import java.util.Objects;
 public record ConfigSnapshot(
 		SessionSettings gameplay,
 		PresentationSettings presentation,
-		StorageSettings storage
+		StorageSettings storage,
+		TaskCatalog taskCatalog
 ) {
 	public ConfigSnapshot {
 		Objects.requireNonNull(gameplay, "gameplay");
 		Objects.requireNonNull(presentation, "presentation");
 		Objects.requireNonNull(storage, "storage");
+		Objects.requireNonNull(taskCatalog, "taskCatalog");
 	}
 }

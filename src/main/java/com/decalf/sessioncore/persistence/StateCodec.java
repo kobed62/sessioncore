@@ -8,6 +8,10 @@ import com.decalf.sessioncore.domain.PendingPartnerDeath;
 import com.decalf.sessioncore.domain.RoleKind;
 import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.SessionSettings;
+import com.decalf.sessioncore.domain.task.TaskAssignment;
+import com.decalf.sessioncore.domain.task.TaskDefinition;
+import com.decalf.sessioncore.domain.task.TaskStatus;
+import com.decalf.sessioncore.domain.task.TriggerSpec;
 import com.google.gson.Strictness;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
@@ -27,7 +31,7 @@ import java.util.Set;
 import java.util.UUID;
 
 public final class StateCodec {
-	public static final int SCHEMA_VERSION = 3;
+	public static final int SCHEMA_VERSION = 4;
 
 	public String encode(GameState state) {
 		if (state == null) {
@@ -46,6 +50,11 @@ public final class StateCodec {
 			state.duos().values().stream()
 					.sorted(Comparator.comparing(duo -> duo.id().toString()))
 					.forEach(duo -> writeDuo(writer, duo));
+			writer.endArray();
+			writer.name("taskAssignments").beginArray();
+			state.taskAssignmentsByDuo().values().stream()
+					.sorted(Comparator.comparing(assignment -> assignment.duoId().toString()))
+					.forEach(assignment -> writeTaskAssignment(writer, assignment));
 			writer.endArray();
 			writer.name("noticesByPlayer").beginObject();
 			state.noticesByPlayer().entrySet().stream().sorted(Map.Entry.comparingByKey(Comparator.comparing(UUID::toString)))
@@ -152,6 +161,47 @@ public final class StateCodec {
 		}
 	}
 
+	private void writeTaskAssignment(JsonWriter writer, TaskAssignment assignment) {
+		try {
+			writer.beginObject();
+			writer.name("id").value(assignment.id().toString());
+			writer.name("duoId").value(assignment.duoId().toString());
+			writer.name("sessionNumber").value(assignment.sessionNumber());
+			writer.name("definition");
+			writeTaskDefinition(writer, assignment.definition());
+			writer.name("status").value(assignment.status().name());
+			writer.name("progress").value(assignment.progress());
+			writer.endObject();
+		} catch (IOException failure) {
+			throw new IllegalStateException("Could not encode task assignment", failure);
+		}
+	}
+
+	private void writeTaskDefinition(JsonWriter writer, TaskDefinition definition) throws IOException {
+		writer.beginObject();
+		writer.name("id").value(definition.id());
+		writer.name("title").value(definition.title());
+		writer.name("description").value(definition.description());
+		writer.name("trigger").beginObject();
+		if (definition.trigger() instanceof TriggerSpec.Manual) {
+			writer.name("type").value("MANUAL");
+		} else if (definition.trigger() instanceof TriggerSpec.PvpKill pvp) {
+			writer.name("type").value("PVP_KILL");
+			writer.name("count").value(pvp.count());
+		} else if (definition.trigger() instanceof TriggerSpec.VisitBiome visitBiome) {
+			writer.name("type").value("VISIT_BIOME");
+			writer.name("biomes").beginArray();
+			for (String key : visitBiome.biomeKeys().stream().sorted().toList()) writer.value(key);
+			writer.endArray();
+		} else {
+			throw new IllegalArgumentException("Unsupported task trigger " + definition.trigger().getClass().getName());
+		}
+		writer.endObject();
+		writer.name("rewardSeconds").value(definition.rewardSeconds());
+		writer.name("penaltySeconds").value(definition.penaltySeconds());
+		writer.endObject();
+	}
+
 	private GameState readRoot(JsonReader reader) throws IOException {
 		requireToken(reader, JsonToken.BEGIN_OBJECT, "$", "expected an object");
 		reader.beginObject();
@@ -164,6 +214,7 @@ public final class StateCodec {
 		List<Duo> duos = null;
 		Map<UUID, List<Notice>> notices = null;
 		Map<UUID, PendingPartnerDeath> pendingDeaths = null;
+		Map<UUID, TaskAssignment> taskAssignments = null;
 		while (reader.hasNext()) {
 			String name = nextField(reader, fields, "$");
 			switch (name) {
@@ -173,13 +224,14 @@ public final class StateCodec {
 				case "sessionNumber" -> sessionNumber = readInt(reader, name);
 				case "roundSettings" -> settings = readSettings(reader);
 				case "duos" -> duos = readDuos(reader);
+				case "taskAssignments" -> taskAssignments = readTaskAssignments(reader);
 				case "noticesByPlayer" -> notices = readNotices(reader);
 				case "pendingPartnerDeaths" -> pendingDeaths = readPendingDeaths(reader);
 				default -> throw invalid(name, "unknown field");
 			}
 		}
 		reader.endObject();
-		if (schemaVersion != 1 && schemaVersion != 2 && schemaVersion != SCHEMA_VERSION) {
+		if (schemaVersion != 1 && schemaVersion != 2 && schemaVersion != 3 && schemaVersion != SCHEMA_VERSION) {
 			throw new StateCodecException(
 					StateCodecException.Kind.UNSUPPORTED_SCHEMA,
 					"schemaVersion",
@@ -188,9 +240,11 @@ public final class StateCodec {
 		}
 		requireFields(fields, Set.of("schemaVersion", "revision", "phase", "sessionNumber", "roundSettings", "duos"), "$");
 		if (schemaVersion >= 2 && notices == null) throw invalid("noticesByPlayer", "missing required field");
-		if (schemaVersion == SCHEMA_VERSION && pendingDeaths == null) throw invalid("pendingPartnerDeaths", "missing required field");
+		if (schemaVersion >= 3 && pendingDeaths == null) throw invalid("pendingPartnerDeaths", "missing required field");
+		if (schemaVersion == SCHEMA_VERSION && taskAssignments == null) throw invalid("taskAssignments", "missing required field");
 		try {
 			return GameState.create(revision, phase, sessionNumber, settings, duos,
+					taskAssignments == null ? Map.of() : taskAssignments,
 					notices == null ? Map.of() : notices, pendingDeaths == null ? Map.of() : pendingDeaths);
 		} catch (IllegalArgumentException | NullPointerException failure) {
 			throw new StateCodecException(
@@ -200,6 +254,142 @@ public final class StateCodec {
 					failure
 			);
 		}
+	}
+
+	private Map<UUID, TaskAssignment> readTaskAssignments(JsonReader reader) throws IOException {
+		String path = "taskAssignments";
+		requireToken(reader, JsonToken.BEGIN_ARRAY, path, "expected an array");
+		reader.beginArray();
+		Map<UUID, TaskAssignment> assignments = new HashMap<>();
+		Set<UUID> assignmentIds = new HashSet<>();
+		int index = 0;
+		while (reader.hasNext()) {
+			String itemPath = path + "[" + index++ + "]";
+			requireToken(reader, JsonToken.BEGIN_OBJECT, itemPath, "expected an object");
+			reader.beginObject();
+			Set<String> fields = new HashSet<>();
+			UUID id = null, duoId = null;
+			Integer sessionNumber = null;
+			TaskDefinition definition = null;
+			TaskStatus status = null;
+			Long progress = null;
+			while (reader.hasNext()) {
+				String name = nextField(reader, fields, itemPath);
+				String field = itemPath + "." + name;
+				switch (name) {
+					case "id" -> id = readUuid(reader, field);
+					case "duoId" -> duoId = readUuid(reader, field);
+					case "sessionNumber" -> sessionNumber = readInt(reader, field);
+					case "definition" -> definition = readTaskDefinition(reader, field);
+					case "status" -> status = readEnum(reader, field, TaskStatus.class);
+					case "progress" -> progress = readLong(reader, field);
+					default -> throw invalid(field, "unknown field");
+				}
+			}
+			reader.endObject();
+			requireFields(fields, Set.of("id", "duoId", "sessionNumber", "definition", "status", "progress"), itemPath);
+			try {
+				TaskAssignment assignment = new TaskAssignment(id, duoId, sessionNumber, definition, status, progress);
+				if (assignments.putIfAbsent(duoId, assignment) != null) throw invalid(itemPath + ".duoId", "duplicate duo assignment");
+				if (!assignmentIds.add(id)) throw invalid(itemPath + ".id", "duplicate assignment ID");
+			} catch (IllegalArgumentException | NullPointerException failure) {
+				throw new StateCodecException(StateCodecException.Kind.INVALID_STATE, itemPath,
+						"Invalid task assignment: " + failure.getMessage(), failure);
+			}
+		}
+		reader.endArray();
+		return Map.copyOf(assignments);
+	}
+
+	private TaskDefinition readTaskDefinition(JsonReader reader, String path) throws IOException {
+		requireToken(reader, JsonToken.BEGIN_OBJECT, path, "expected an object");
+		reader.beginObject();
+		Set<String> fields = new HashSet<>();
+		String id = null, title = null, description = null;
+		TriggerSpec trigger = null;
+		Long rewardSeconds = null, penaltySeconds = null;
+		while (reader.hasNext()) {
+			String name = nextField(reader, fields, path);
+			String field = path + "." + name;
+			switch (name) {
+				case "id" -> id = readString(reader, field);
+				case "title" -> title = readString(reader, field);
+				case "description" -> description = readString(reader, field);
+				case "trigger" -> trigger = readTaskTrigger(reader, field);
+				case "rewardSeconds" -> rewardSeconds = readLong(reader, field);
+				case "penaltySeconds" -> penaltySeconds = readLong(reader, field);
+				default -> throw invalid(field, "unknown field");
+			}
+		}
+		reader.endObject();
+		requireFields(fields, Set.of("id", "title", "description", "trigger", "rewardSeconds", "penaltySeconds"), path);
+		try {
+			return new TaskDefinition(id, title, description, trigger, rewardSeconds, penaltySeconds);
+		} catch (IllegalArgumentException | NullPointerException failure) {
+			throw new StateCodecException(StateCodecException.Kind.INVALID_STATE, path,
+					"Invalid task definition: " + failure.getMessage(), failure);
+		}
+	}
+
+	private TriggerSpec readTaskTrigger(JsonReader reader, String path) throws IOException {
+		requireToken(reader, JsonToken.BEGIN_OBJECT, path, "expected an object");
+		reader.beginObject();
+		Set<String> fields = new HashSet<>();
+		String type = null;
+		Integer count = null;
+		List<String> biomes = null;
+		while (reader.hasNext()) {
+			String name = nextField(reader, fields, path);
+			switch (name) {
+				case "type" -> type = readString(reader, path + ".type");
+				case "count" -> count = readInt(reader, path + ".count");
+				case "biomes" -> biomes = readStringArray(reader, path + ".biomes");
+				default -> throw invalid(path + "." + name, "unknown field");
+			}
+		}
+		reader.endObject();
+		if (type == null) throw invalid(path + ".type", "missing required field");
+		try {
+			return switch (type) {
+				case "MANUAL" -> {
+				requireExactFields(fields, Set.of("type"), path);
+				yield new TriggerSpec.Manual();
+			}
+				case "PVP_KILL" -> {
+				requireExactFields(fields, Set.of("type", "count"), path);
+				if (count == null) throw invalid(path + ".count", "missing required field");
+				yield new TriggerSpec.PvpKill(count);
+				}
+				case "VISIT_BIOME" -> {
+				requireExactFields(fields, Set.of("type", "biomes"), path);
+				if (biomes == null) throw invalid(path + ".biomes", "missing required field");
+				yield new TriggerSpec.VisitBiome(Set.copyOf(biomes));
+				}
+				default -> throw invalid(path + ".type", "unsupported trigger type " + type);
+			};
+		} catch (IllegalArgumentException | NullPointerException failure) {
+			throw new StateCodecException(StateCodecException.Kind.INVALID_STATE, path,
+					"Invalid task trigger: " + failure.getMessage(), failure);
+		}
+	}
+
+	private List<String> readStringArray(JsonReader reader, String path) throws IOException {
+		requireToken(reader, JsonToken.BEGIN_ARRAY, path, "expected an array");
+		reader.beginArray();
+		List<String> values = new ArrayList<>();
+		while (reader.hasNext()) values.add(readString(reader, path + "[" + values.size() + "]"));
+		reader.endArray();
+		return List.copyOf(values);
+	}
+
+	private String readString(JsonReader reader, String path) throws IOException {
+		requireToken(reader, JsonToken.STRING, path, "expected a string");
+		return reader.nextString();
+	}
+
+	private void requireExactFields(Set<String> actual, Set<String> expected, String path) {
+		requireFields(actual, expected, path);
+		for (String field : actual) if (!expected.contains(field)) throw invalid(path + "." + field, "unknown field for trigger type");
 	}
 
 	private Map<UUID, PendingPartnerDeath> readPendingDeaths(JsonReader reader) throws IOException {

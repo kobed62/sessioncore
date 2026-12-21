@@ -3,18 +3,31 @@
 	"id": "sessioncore",
 	"version": "${version}",
 	"name": "SessionCore",
-	"description": "Server-side session management for creator SMPs.",
+	"description": "Server-authoritative session management with optional client presentation support.",
 	"authors": [],
 	"license": "CC0-1.0",
 	"icon": "assets/sessioncore/icon.png",
-	"environment": "server",
+	"environment": "*",
 	"entrypoints": {
 		"main": [
 			"com.decalf.sessioncore.SessionCore"
+		],
+		"server": [
+			"com.decalf.sessioncore.SessionCoreServer"
+		],
+		"client": [
+			"com.decalf.sessioncore.client.SessionCoreClient"
 		]
 	},
 	"mixins": [
-		"sessioncore.mixins.json"
+		{
+			"config": "sessioncore.mixins.json",
+			"environment": "server"
+		},
+		{
+			"config": "sessioncore.client.mixins.json",
+			"environment": "client"
+		}
 	],
 	"depends": {
 		"fabricloader": ">=0.20.1",

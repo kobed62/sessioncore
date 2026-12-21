@@ -4,6 +4,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import com.decalf.sessioncore.domain.task.TaskRules;
 
 public final class DuoRules {
 	public Transition pair(GameState state, GameAction.PairPlayers action, DecisionContext context) {
@@ -28,7 +29,7 @@ public final class DuoRules {
 				return Transition.rejected(state, "A player already belongs to a duo");
 			}
 		}
-		SessionSettings pairingSettings = state.phase() == SessionPhase.IDLE
+		SessionSettings pairingSettings = state.phase() == SessionPhase.IDLE || state.phase() == SessionPhase.ENDED
 				? context.nextSessionSettings() : state.settings();
 		if (state.duos().values().stream().anyMatch(duo -> duo.remainingTicks() > pairingSettings.maximumBalanceTicks())) {
 			return Transition.rejected(state, "An existing duo balance exceeds the next session maximum");
@@ -49,7 +50,8 @@ public final class DuoRules {
 		Map<UUID, Duo> nextDuos = new HashMap<>(state.duos());
 		nextDuos.put(duo.id(), duo);
 		GameState paired = new GameState(
-				nextRevision, state.phase(), state.sessionNumber(), pairingSettings, nextDuos, state.noticesByPlayer(), state.pendingPartnerDeaths()
+				nextRevision, state.phase(), state.sessionNumber(), pairingSettings, nextDuos,
+				state.taskAssignmentsByDuo(), state.noticesByPlayer(), state.pendingPartnerDeaths()
 		);
 		return Transition.accepted(paired, "Duo paired with " + initialBalance + " ticks");
 	}
@@ -73,6 +75,7 @@ public final class DuoRules {
 		Map<UUID, Duo> duos = new HashMap<>(state.duos());
 		duos.remove(target.id());
 		GameState unpaired = new GameState(revision, state.phase(), state.sessionNumber(), state.settings(), duos,
+				TaskRules.voidPendingAssignments(state.taskAssignmentsByDuo(), java.util.Set.of(target.id())),
 				state.noticesByPlayer(), state.pendingPartnerDeaths());
 		return Transition.accepted(unpaired, "Duo unpaired; removed balance " + target.remainingTicks() + " ticks");
 	}

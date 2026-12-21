@@ -6,6 +6,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.Map;
+import com.decalf.sessioncore.domain.task.TaskAssignment;
+import com.decalf.sessioncore.domain.task.TaskDefinition;
+import com.decalf.sessioncore.domain.task.TaskStatus;
+import com.decalf.sessioncore.domain.task.TriggerSpec;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -92,6 +97,59 @@ class DeathRulesTest {
 		Transition result = apply(state, new GameAction.PlayerDied(UUID.randomUUID(), ALICE, GameAction.DeathCause.OTHER,
 				Optional.empty(), GameAction.DeathOrigin.NATURAL, Set.of()));
 		assertEquals(Transition.Outcome.ACCEPTED, result.outcome());
+	}
+
+	@Test
+	void opposingPvpKillsAdvanceAndCompleteTaskAtomicallyWithVictimPenalty() {
+		UUID attackerDuoId = UUID.randomUUID();
+		UUID attacker = UUID.randomUUID();
+		UUID partner = UUID.randomUUID();
+		Duo attackerDuo = new Duo(attackerDuoId, attacker, partner, 100);
+		TaskDefinition definition = new TaskDefinition("pvp", "PvP", "Win player kills", new TriggerSpec.PvpKill(2), 1, 0);
+		TaskAssignment assignment = new TaskAssignment(UUID.randomUUID(), attackerDuoId, 1, definition, TaskStatus.PENDING, 0);
+		GameState state = new GameState(0, SessionPhase.ACTIVE, 1, SETTINGS,
+				Map.of(DUO_ID, new Duo(DUO_ID, ALICE, BOB, 100), attackerDuoId, attackerDuo),
+				Map.of(attackerDuoId, assignment), Map.of(), Map.of());
+		Transition first = apply(state, new GameAction.PlayerDied(UUID.randomUUID(), ALICE, GameAction.DeathCause.PLAYER,
+				Optional.of(attacker), GameAction.DeathOrigin.NATURAL, Set.of()));
+		assertEquals(80, first.state().duos().get(DUO_ID).remainingTicks());
+		assertEquals(1, first.state().taskAssignmentsByDuo().get(attackerDuoId).progress());
+		assertEquals(TaskStatus.PENDING, first.state().taskAssignmentsByDuo().get(attackerDuoId).status());
+		assertEquals(1, first.state().revision());
+		Transition second = apply(first.state(), new GameAction.PlayerDied(UUID.randomUUID(), BOB,
+				GameAction.DeathCause.PROJECTILE, Optional.of(attacker), GameAction.DeathOrigin.NATURAL, Set.of()));
+		assertEquals(60, second.state().duos().get(DUO_ID).remainingTicks());
+		assertEquals(2, second.state().revision());
+		assertEquals(TaskStatus.COMPLETE, second.state().taskAssignmentsByDuo().get(attackerDuoId).status());
+		assertEquals(2, second.state().taskAssignmentsByDuo().get(attackerDuoId).progress());
+		assertEquals(120, second.state().duos().get(attackerDuoId).remainingTicks());
+		assertTrue(second.message().contains("task completed"));
+	}
+
+	@Test
+	void pvpTaskIgnoresSameDuoSelfUnpairedEnvironmentalPausedSyntheticAndIneligibleVictims() {
+		UUID attackerDuoId = UUID.randomUUID();
+		UUID attacker = UUID.randomUUID();
+		UUID partner = UUID.randomUUID();
+		Duo attackerDuo = new Duo(attackerDuoId, attacker, partner, 100);
+		TaskAssignment assignment = new TaskAssignment(UUID.randomUUID(), attackerDuoId, 1,
+				new TaskDefinition("pvp", "PvP", "Win player kills", new TriggerSpec.PvpKill(1), 1, 0), TaskStatus.PENDING, 0);
+		GameState state = new GameState(0, SessionPhase.ACTIVE, 1, SETTINGS,
+				Map.of(DUO_ID, new Duo(DUO_ID, ALICE, BOB, 100), attackerDuoId, attackerDuo),
+				Map.of(attackerDuoId, assignment), Map.of(), Map.of());
+		List<GameAction.PlayerDied> excluded = List.of(
+				new GameAction.PlayerDied(UUID.randomUUID(), ALICE, GameAction.DeathCause.PLAYER, Optional.of(BOB), GameAction.DeathOrigin.NATURAL, Set.of()),
+				new GameAction.PlayerDied(UUID.randomUUID(), ALICE, GameAction.DeathCause.PLAYER, Optional.of(ALICE), GameAction.DeathOrigin.NATURAL, Set.of()),
+				new GameAction.PlayerDied(UUID.randomUUID(), ALICE, GameAction.DeathCause.FALL, Optional.of(attacker), GameAction.DeathOrigin.NATURAL, Set.of()),
+				new GameAction.PlayerDied(UUID.randomUUID(), ALICE, GameAction.DeathCause.PLAYER, Optional.empty(), GameAction.DeathOrigin.NATURAL, Set.of()),
+				new GameAction.PlayerDied(UUID.randomUUID(), ALICE, GameAction.DeathCause.PLAYER, Optional.of(attacker), GameAction.DeathOrigin.SESSIONCORE_FORCED, Set.of()));
+		for (GameAction.PlayerDied action : excluded) {
+			Transition result = apply(state, action);
+			assertEquals(0, result.state().taskAssignmentsByDuo().get(attackerDuoId).progress());
+		}
+		GameState paused = new GameState(0, SessionPhase.PAUSED, 1, SETTINGS, state.duos(), state.taskAssignmentsByDuo(), Map.of(), Map.of());
+		Transition pausedResult = apply(paused, excluded.get(3));
+		assertEquals(0, pausedResult.state().taskAssignmentsByDuo().get(attackerDuoId).progress());
 	}
 
 	private static GameState active(long balance) {

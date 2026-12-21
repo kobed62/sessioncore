@@ -7,7 +7,13 @@ import com.decalf.sessioncore.domain.GameAction;
 import com.decalf.sessioncore.domain.GameState;
 import com.decalf.sessioncore.domain.SessionSettings;
 import com.decalf.sessioncore.domain.SessionPhase;
+import com.decalf.sessioncore.domain.task.TaskAssignment;
+import com.decalf.sessioncore.domain.task.TaskOutcome;
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.suggestion.SuggestionProvider;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
@@ -15,6 +21,9 @@ import net.minecraft.commands.arguments.IntegerArgument;
 import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.commands.suggestions.ServerOnlyCustomSuggestion;
+import net.minecraft.commands.suggestions.SuggestionContext;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.server.permissions.PermissionCheck;
 
@@ -39,7 +48,30 @@ final class ProducerCommands {
 				.then(Commands.literal("pause").executes(context -> action(context.getSource(), new GameAction.PauseSession())))
 				.then(Commands.literal("resume").executes(context -> action(context.getSource(), new GameAction.ResumeSession())))
 				.then(Commands.literal("end").executes(context -> action(context.getSource(), new GameAction.EndSession())))
+				.then(Commands.literal("reload").executes(context -> reload(context.getSource())))
 				.then(Commands.literal("retry-save").executes(context -> retry(context.getSource()))));
+		dispatcher.register(Commands.literal("task")
+				.then(Commands.literal("current").executes(context -> currentTask(context.getSource())))
+				.then(Commands.literal("assign").requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
+						.then(Commands.argument("duo", StringArgument.word()).suggests(suggestDuos())
+								.executes(context -> assignTask(context.getSource(), StringArgument.getString(context, "duo")))))
+				.then(Commands.literal("distribute")
+						.requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
+						.executes(context -> distributeTasks(context.getSource())))
+				.then(Commands.literal("reroll").requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
+						.then(Commands.argument("duo", StringArgument.word()).suggests(suggestDuos())
+								.executes(context -> rerollTask(context.getSource(), StringArgument.getString(context, "duo")))))
+				.then(Commands.literal("test-animation")
+						.requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
+						.then(Commands.argument("player", EntityArgument.player())
+								.executes(context -> testTaskAnimation(context.getSource(),
+										EntityArgument.getPlayer(context, "player")))))
+				.then(Commands.literal("complete").requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
+						.then(Commands.argument("duo", StringArgument.word()).suggests(suggestDuos())
+								.executes(context -> settleTask(context.getSource(), StringArgument.getString(context, "duo"), TaskOutcome.COMPLETE))))
+				.then(Commands.literal("fail").requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
+						.then(Commands.argument("duo", StringArgument.word()).suggests(suggestDuos())
+								.executes(context -> settleTask(context.getSource(), StringArgument.getString(context, "duo"), TaskOutcome.FAILED)))));
 
 		dispatcher.register(Commands.literal("duo")
 				.requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
@@ -72,6 +104,27 @@ final class ProducerCommands {
 												GameAction.TimeOperation.SUBTRACT, IntegerArgument.getInteger(context, "seconds"))))))));
 	}
 
+	private int currentTask(CommandSourceStack source) {
+		ServerRuntime runtime = runtimeSupplier.get();
+		if (runtime == null || !runtime.isGameplayReady()) return failure(source, "SessionCore runtime is not ready");
+		if (!(source.getEntity() instanceof ServerPlayer player)) {
+			return failure(source, "/task current is available to players in an assigned duo");
+		}
+		GameState state = runtime.gameService().state();
+		if (state.phase() != SessionPhase.ACTIVE && state.phase() != SessionPhase.PAUSED) {
+			return failure(source, "You have no current task");
+		}
+		Duo duo = state.duos().values().stream()
+				.filter(candidate -> candidate.playerA().equals(player.getUUID()) || candidate.playerB().equals(player.getUUID()))
+				.findFirst().orElse(null);
+		TaskAssignment assignment = duo == null ? null : state.taskAssignmentsByDuo().get(duo.id());
+		if (assignment == null || assignment.sessionNumber() != state.sessionNumber()) {
+			return failure(source, "Your duo has no current task assignment");
+		}
+		return success(source, "Secret task: " + assignment.definition().title() + "\n"
+				+ assignment.definition().description());
+	}
+
 	private int status(CommandSourceStack source) {
 		ServerRuntime runtime = runtimeSupplier.get();
 		if (runtime == null) return failure(source, "SessionCore runtime is not ready");
@@ -86,9 +139,18 @@ final class ProducerCommands {
 				.append(" | save ").append(service.isDirty() ? "dirty" : "clean")
 				.append(" | fault ").append(service.fault());
 		service.pendingCandidate().ifPresent(candidate -> message.append(" | pending revision ").append(candidate.revision()));
+		if ((state.phase() == SessionPhase.ACTIVE || state.phase() == SessionPhase.PAUSED)
+				&& !runtime.configSnapshot().gameplay().equals(state.settings())) {
+			message.append("\nGameplay config: changed rules apply next session");
+		}
+		message.append("\nLoaded task catalog IDs: ").append(runtime.configSnapshot().taskCatalog().definitions().stream()
+				.map(definition -> definition.id()).sorted().toList())
+				.append("; existing assignment snapshots are unchanged");
 		service.lastCriticalAction().ifPresent(last -> message.append("\nLast critical: ")
 				.append(last.action().getClass().getSimpleName()).append(" at revision ").append(last.revision()));
 		message.append("\nLast death effect: ").append(runtime.lastDeathEffectOutcome());
+		message.append("\nTask books: ").append(runtime.taskBookDiagnostic());
+		message.append("\nInventory retention: ").append(runtime.keepInventoryDiagnostic());
 		if (runtime.unresolvedDeathDiagnostic() != null) {
 			message.append("\nUnresolved death: ").append(runtime.unresolvedDeathDiagnostic());
 		}
@@ -96,15 +158,131 @@ final class ProducerCommands {
 		if (state.duos().isEmpty()) message.append("none");
 		else state.duos().values().stream().sorted((left, right) -> left.id().compareTo(right.id()))
 				.forEach(duo -> appendDuo(message, duo));
-		message.append("\nDuo clocks advance on server ticks while ACTIVE; tasks and roles are not implemented yet.");
+		message.append("\nTask assignments:");
+		if (state.taskAssignmentsByDuo().isEmpty()) message.append(" none");
+		else state.taskAssignmentsByDuo().values().stream().sorted((left, right) -> left.duoId().compareTo(right.duoId()))
+				.forEach(task -> message.append("\n").append(task.duoId()).append(" assignment=").append(task.id())
+						.append(" definition=").append(task.definition().id()).append(" status=").append(task.status())
+						.append(" progress=").append(task.progress()));
 		return success(source, message.toString());
+	}
+
+	private int reload(CommandSourceStack source) {
+		ServerRuntime runtime = readyRuntime(source);
+		if (runtime == null) return 0;
+		ServerRuntime.ConfigReloadResult result = runtime.reloadConfiguration();
+		if (!result.applied()) return failure(source, "Configuration not changed: " + result.message());
+		StringBuilder message = new StringBuilder("Configuration reloaded");
+		message.append("\nGameplay rules: ").append(result.gameplayChanged() ? "next session" : "unchanged");
+		message.append("\nLoaded task catalog IDs: ").append(runtime.configSnapshot().taskCatalog().definitions().stream()
+				.map(definition -> definition.id()).sorted().toList());
+		message.append("\nCatalog file: ").append(runtime.configDirectory().resolve("tasks.json"));
+		message.append("\nTask catalog: ").append(result.catalogChanged()
+				? "changed; applies to future assignments/rerolls; existing assignments keep their snapshots"
+				: "unchanged; existing assignments keep their snapshots");
+		message.append(" | presentation: ").append(result.presentationChanged() ? "applied" : "unchanged");
+		message.append(" | checkpoint interval: ").append(result.storageChanged() ? "applied" : "unchanged");
+		return success(source, message.toString());
+	}
+
+	private int assignTask(CommandSourceStack source, String target) {
+		ServerRuntime runtime = readyRuntime(source);
+		if (runtime == null) return 0;
+		UUID duoId = resolveDuo(runtime, target);
+		if (duoId == null) return failure(source, "Target must be a duo UUID or an online member name");
+		GameService.ActionResult result = runtime.gameService().execute(new GameAction.AssignTask(duoId, UUID.randomUUID()),
+				new DecisionContext(runtime.configSnapshot().gameplay(), runtime.configSnapshot().taskCatalog()), actorId(source));
+		return reportCommittedAction(source, result);
+	}
+
+	private int distributeTasks(CommandSourceStack source) {
+		ServerRuntime runtime = readyRuntime(source);
+		if (runtime == null) return 0;
+		int recipients = runtime.distributeCurrentTasks();
+		if (recipients < 0) return failure(source, "Secret tasks can only be distributed during an active session");
+		if (recipients == 0) return failure(source, "No online players have a current secret task");
+		return success(source, "Queued private secret task distribution for " + recipients
+				+ " online player(s); each sees the red cue, then the animation, then receives the book.");
+	}
+
+	private int rerollTask(CommandSourceStack source, String target) {
+		ServerRuntime runtime = readyRuntime(source);
+		if (runtime == null) return 0;
+		UUID duoId = resolveDuo(runtime, target);
+		if (duoId == null) return failure(source, "Target must be a duo UUID or an online member name");
+		TaskAssignment current = runtime.gameService().state().taskAssignmentsByDuo().get(duoId);
+		if (current == null) return failure(source, "Duo has no task assignment");
+		GameService.ActionResult result = runtime.gameService().execute(new GameAction.RerollTask(duoId, current.id(), UUID.randomUUID()),
+				new DecisionContext(runtime.configSnapshot().gameplay(), runtime.configSnapshot().taskCatalog()), actorId(source));
+		return reportCommittedAction(source, result);
+	}
+
+	private int testTaskAnimation(CommandSourceStack source, ServerPlayer recipient) {
+		ServerRuntime runtime = readyRuntime(source);
+		if (runtime == null) return 0;
+		com.decalf.sessioncore.fabric.network.TaskPresentationSender.SendResult result = runtime.sendTestAnimation(recipient);
+		if (result == com.decalf.sessioncore.fabric.network.TaskPresentationSender.SendResult.HANDED_OFF) {
+			return success(source, "Sent a one-off task animation test to " + recipient.getGameProfile().name());
+		}
+		return failure(source, "Task animation test was not sent (" + result.name().toLowerCase(java.util.Locale.ROOT) + ")");
+	}
+
+	private int settleTask(CommandSourceStack source, String target, TaskOutcome outcome) {
+		ServerRuntime runtime = readyRuntime(source);
+		if (runtime == null) return 0;
+		UUID duoId = resolveDuo(runtime, target);
+		if (duoId == null) return failure(source, "Target must be a duo UUID or an online member name");
+		TaskAssignment current = runtime.gameService().state().taskAssignmentsByDuo().get(duoId);
+		if (current == null) return failure(source, "Duo has no task assignment");
+		GameService.ActionResult result = runtime.gameService().execute(new GameAction.SettleTask(duoId, current.id(), outcome),
+				new DecisionContext(runtime.configSnapshot().gameplay()), actorId(source));
+		return reportCommittedAction(source, result);
+	}
+
+	private static UUID resolveDuo(ServerRuntime runtime, String target) {
+		GameState state = runtime.gameService().state();
+		try {
+			UUID id = UUID.fromString(target);
+			if (id.toString().equalsIgnoreCase(target) && state.duos().containsKey(id)) return id;
+		} catch (IllegalArgumentException ignored) { }
+		ServerPlayer player = runtime.server().getPlayerList().getPlayerByName(target);
+		if (player == null) return null;
+		return state.duos().values().stream().filter(duo -> duo.playerA().equals(player.getUUID())
+				|| duo.playerB().equals(player.getUUID())).map(Duo::id).findFirst().orElse(null);
+	}
+
+	private SuggestionProvider<CommandSourceStack> suggestDuos() {
+		return new ServerOnlyCustomSuggestion() {
+			@Override
+			public java.util.concurrent.CompletableFuture<Suggestions> generate(MinecraftServer server,
+					CommandContext<? extends SuggestionContext> context, SuggestionsBuilder builder) {
+				ServerRuntime runtime = runtimeSupplier.get();
+				if (runtime != null && runtime.isGameplayReady()) {
+					runtime.gameService().state().duos().values().forEach(duo -> {
+						builder.suggest(duo.id().toString());
+						ServerPlayer a = server.getPlayerList().getPlayer(duo.playerA());
+						ServerPlayer b = server.getPlayerList().getPlayer(duo.playerB());
+						if (a != null) builder.suggest(a.getName().getString());
+						if (b != null) builder.suggest(b.getName().getString());
+					});
+				}
+				return builder.buildFuture();
+			}
+		}.toBrigadier();
 	}
 
 	private int action(CommandSourceStack source, GameAction action) {
 		ServerRuntime runtime = readyRuntime(source);
 		if (runtime == null) return 0;
-		GameService.ActionResult result = runtime.gameService().execute(action,
-				new DecisionContext(runtime.configSnapshot().gameplay()), actorId(source));
+		if ((action instanceof GameAction.StartSession || action instanceof GameAction.ResumeSession)
+				&& !runtime.ensureKeepInventoryForSession("before "
+						+ (action instanceof GameAction.StartSession ? "session start" : "session resume"))) {
+			return failure(source, "Session not started/resumed: " + runtime.keepInventoryDiagnostic());
+		}
+		DecisionContext decisionContext = action instanceof GameAction.StartSession
+				? new DecisionContext(runtime.configSnapshot().gameplay(), runtime.configSnapshot().taskCatalog())
+				: new DecisionContext(runtime.configSnapshot().gameplay());
+		GameService.ActionResult result = runtime.gameService().execute(action, decisionContext, actorId(source));
 		if (result.runtimeFaulted()) runtime.reconcileHud();
 		if (!result.committed()) return failure(source, result.message());
 		if (action instanceof GameAction.StartSession || action instanceof GameAction.ResumeSession) {
@@ -122,7 +300,7 @@ final class ProducerCommands {
 		ServerRuntime runtime = readyRuntime(source);
 		if (runtime == null) return 0;
 		GameService service = runtime.gameService();
-		SessionSettings settings = service.state().phase() == SessionPhase.IDLE
+		SessionSettings settings = service.state().phase() == SessionPhase.IDLE || service.state().phase() == SessionPhase.ENDED
 				? runtime.configSnapshot().gameplay() : service.state().settings();
 		OptionalLong initialBalance = OptionalLong.empty();
 		if (seconds != null) {

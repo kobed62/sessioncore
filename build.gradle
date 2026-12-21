@@ -26,6 +26,13 @@ dependencies {
 }
 
 loom {
+	splitEnvironmentSourceSets()
+	mods {
+		sessioncore {
+			sourceSet sourceSets.main
+			sourceSet sourceSets.client
+		}
+	}
 	runs {
 		client1 {
 			client()
@@ -74,6 +81,10 @@ tasks.withType(JavaCompile).configureEach {
 tasks.named('test', Test).configure {
 	useJUnitPlatform()
 }
+
+// Let common JUnit tests exercise client-only pure presentation code without making main depend on client.
+sourceSets.test.compileClasspath += sourceSets.client.output
+sourceSets.test.runtimeClasspath += sourceSets.client.output
 
 java {
 	// Loom will automatically attach sourcesJar to a RemapSourcesJar task and to the "build" task
