@@ -41,8 +41,61 @@ class GameServiceTest {
 		assertEquals(1, service.state().revision());
 		assertEquals(1, entries.getFirst().revision());
 		assertEquals(ACTOR, entries.getFirst().actorId());
-		assertEquals(entries.getFirst().after(), service.state());
+		assertEquals("DUO_PAIRED", entries.getFirst().action());
+		assertEquals("COMMITTED", entries.getFirst().outcome());
+		assertFalse(entries.getFirst().details().containsKey("before"));
+		assertEquals(service.state().revision(), entries.getFirst().revision());
 		assertEquals(1, store.commits);
+	}
+
+	@Test
+	void rejectsNestedExecutionFromPostCommitEffectWithoutLosingCommittedAction() {
+		FakeStore store = new FakeStore();
+		List<AuditSink.AuditEntry> auditEntries = new ArrayList<>();
+		AtomicReference<GameService> serviceRef = new AtomicReference<>();
+		AtomicReference<GameService.ActionResult> nestedResult = new AtomicReference<>();
+		EffectSink effects = new EffectSink() {
+			@Override public void apply(GameAction action, GameState before, GameState committed) {
+				nestedResult.set(serviceRef.get().execute(
+						new GameAction.AdjustTime(A, GameAction.TimeOperation.ADD, 1),
+						DecisionContext.usingCurrentSettings(committed), ACTOR));
+			}
+		};
+		GameService service = service(initial(), store, effects, auditEntries::add);
+		serviceRef.set(service);
+
+		GameService.ActionResult outer = service.execute(new GameAction.PairPlayers(DUO, A, B), context(), ACTOR);
+
+		assertTrue(outer.committed());
+		assertEquals(1, outer.state().revision());
+		assertNotNull(nestedResult.get());
+		assertEquals(Transition.Outcome.REJECTED, nestedResult.get().outcome());
+		assertTrue(nestedResult.get().message().contains("Reentrant game action rejected"));
+		assertEquals(1, store.commits);
+		assertEquals(1, auditEntries.size());
+		assertEquals(1, auditEntries.getFirst().revision());
+		assertEquals(1, service.state().revision());
+	}
+
+	@Test
+	void roleDistributionAuditContainsOnlySessionAndRoleCountDetails() {
+		UUID duoTwo = UUID.randomUUID();
+		UUID c = UUID.randomUUID();
+		UUID d = UUID.randomUUID();
+		GameState initial = GameState.create(0, SessionPhase.ACTIVE, 1, SessionSettings.defaults(),
+				List.of(new Duo(DUO, A, B, SessionSettings.defaults().initialBalanceTicks()),
+						new Duo(duoTwo, c, d, SessionSettings.defaults().initialBalanceTicks())));
+		List<AuditSink.AuditEntry> auditEntries = new ArrayList<>();
+		GameService service = service(initial, new FakeStore(), EffectSink.noop(), auditEntries::add);
+
+		GameService.ActionResult result = service.execute(new GameAction.DistributeRoles(UUID.randomUUID()),
+				DecisionContext.usingCurrentSettings(initial), ACTOR);
+
+		assertTrue(result.committed());
+		assertEquals("ROLES_DISTRIBUTED", auditEntries.getFirst().action());
+		assertEquals(java.util.Map.of("sessionNumber", 1, "roleCount", 4), auditEntries.getFirst().details());
+		assertFalse(auditEntries.getFirst().details().containsKey("boogeymanId"));
+		assertFalse(auditEntries.getFirst().details().containsKey("societyCodeword"));
 	}
 
 	@Test
@@ -205,10 +258,9 @@ class GameServiceTest {
 		assertTrue(set.committed());
 		assertEquals(0, service.state().duos().get(DUO).remainingTicks());
 		assertEquals(1, auditEntries.size());
-		assertTrue(auditEntries.getFirst().actionType().startsWith("AdjustTime:SET:0s:"));
-		assertTrue(auditEntries.getFirst().actionType().contains(":balance=80->0:tier="));
-		assertEquals(80, auditEntries.getFirst().before().duos().get(DUO).remainingTicks());
-		assertEquals(0, auditEntries.getFirst().after().duos().get(DUO).remainingTicks());
+		assertEquals("DUO_TIME_CHANGED", auditEntries.getFirst().action());
+		assertEquals(80L, auditEntries.getFirst().details().get("previousTicks"));
+		assertEquals(0L, auditEntries.getFirst().details().get("newTicks"));
 
 		GameService.ActionResult unpair = service.execute(new GameAction.UnpairPlayer(A),
 				DecisionContext.usingCurrentSettings(service.state()), ACTOR);
@@ -216,7 +268,7 @@ class GameServiceTest {
 		assertTrue(service.state().duos().isEmpty());
 		assertEquals(2, store.commits);
 		assertEquals(2, auditEntries.size());
-		assertEquals("UnpairPlayer", auditEntries.getLast().actionType());
+		assertEquals("DUO_UNPAIRED", auditEntries.getLast().action());
 		assertTrue(unpair.message().contains("removed balance 0 ticks"));
 	}
 
@@ -262,9 +314,13 @@ class GameServiceTest {
 		assertEquals(1, applied.size());
 		assertInstanceOf(PlannedEffect.ForcePartnerDeath.class, applied.getFirst());
 		assertEquals(applied, service.lastCriticalAction().orElseThrow().effects());
-		assertTrue(auditEntries.getFirst().actionType().contains(":victim=" + A));
-		assertTrue(auditEntries.getFirst().actionType().contains(":partner=" + B));
-		assertTrue(auditEntries.getFirst().actionType().contains(":cause=FALL:penalty=20:balance=100->80"));
+		assertEquals("PLAYER_DIED", auditEntries.getFirst().action());
+		assertEquals(A.toString(), auditEntries.getFirst().details().get("victimId"));
+		assertEquals(B.toString(), auditEntries.getFirst().details().get("partnerId"));
+		assertEquals("FALL", auditEntries.getFirst().details().get("cause"));
+		assertEquals(20L, auditEntries.getFirst().details().get("penaltyTicks"));
+		assertEquals(100L, auditEntries.getFirst().details().get("previousTicks"));
+		assertEquals(80L, auditEntries.getFirst().details().get("newTicks"));
 		assertEquals(1, auditEntries.getFirst().revision());
 		assertNotNull(auditEntries.getFirst().actionId());
 	}

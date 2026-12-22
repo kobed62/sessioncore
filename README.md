@@ -29,10 +29,12 @@ The client run configurations include nine separate offline test profiles (Alice
 Run the harness from the repository root:
 
 ```sh
-scripts/launch-multiclient-test.sh 8
+scripts/launch-test.sh --clients 8
 ```
 
-The count is the total number of test profiles, from 1 to 9. The harness requires KDE Plasma/KWin, `qdbus6`, and `xterm`. It waits for the server to finish starting before launching at most four GUI clients (Alice–Dana), which quick-connect to localhost and are tiled on screen. For eight profiles, it launches four GUIs and leaves room to add four offline role candidates. The development server is offline mode, bound to localhost, and intended only for local testing. Keep Alice OP in `run/ops.json` so the in-game producer commands are available.
+For an isolated scenario fixture instead, use `scripts/launch-test.sh --scenario clean --clients 4`. See `docs/m8_manual_verification.md` for the supported scenario commands.
+
+`--clients` is the total number of test profiles (1–9). The launcher requires KDE Plasma/KWin, `qdbus6`, and `xterm`. It waits for the server to finish starting before launching at most four GUI clients (Alice–Dana), which quick-connect to localhost and are tiled on screen. The remaining profiles are offline role candidates: `--clients 8` means four GUIs plus four candidates, so run `/duo pair-test-roster 4`; `--clients 9` means four GUIs plus five candidates, so run `/duo pair-test-roster 5`. The development server is offline mode, bound to `127.0.0.1`, and intended only for local testing. Keep Alice OP in `run/ops.json` so the in-game producer commands are available.
 
 As Alice, run `/session reset` to clear SessionCore state to IDLE, Session 0 and zero pairs. This is an in-game command and the server stays up. It removes SessionCore-owned task books; it leaves the world and unrelated inventory items alone. Then run `/duo pair-random` to pair the online GUI clients. Add offline candidates with `/duo pair-test-roster <count>`; for nine total profiles, use `/duo pair-test-roster 5`. These stable `Test05`–`Test09` offline UUIDs are eligible for role selection, but do not log in or appear in the online player list. An odd candidate remains unpaired. After Session 0, pairing requires a balance, for example `/duo pair-random 86400` and `/duo pair-test-roster 5 86400`.
 
@@ -47,6 +49,25 @@ Producer commands require OP level 2 or higher; the server console is allowed. U
 If `/session status` reports a storage fault, stop gameplay and inspect the fault before running `/session retry-save`. Retry confirms uncertain disk state before writing and preserves the retained candidate. A committed pending partner-death marker is rechecked against the current duo and target's live state, without applying the shared balance penalty again. A crash can persist Minecraft player/world data and SessionCore JSON independently, so the two systems can still disagree about whether a death completed; reconnect reconciliation treats an already-dead target as complete.
 
 The package boundaries follow the dependency direction in `docs/sessioncore_architecture_v2.md`: Fabric, persistence, configuration, and audit adapters depend inward on application/domain types; application depends on domain and its own ports. An automated source-import boundary check is not configured yet.
+
+### Host-local performance snapshot
+
+Run `./gradlew performanceBenchmark` to repeat these standalone Java measurements. The run below used 500 warmup operations and 2,000 measured samples for each stage and roster size on 2026-12-22: Java 25.0.5.1, Minecraft 26.4.1, a 13th Gen Intel Core i7-13620H (16 online logical CPUs), and an NVMe-backed ext4 filesystem. Values are microseconds; durable commit and audit rows include filesystem force operations.
+
+| Stage | Duos | p50 (µs) | p95 (µs) | p99 (µs) | Max (µs) |
+|---|---:|---:|---:|---:|---:|
+| `GameEngine.apply` | 10 | 6.563 | 11.679 | 20.376 | 287.406 |
+| `GameState` construction | 10 | 2.730 | 3.819 | 4.940 | 98.712 |
+| `StateCodec.encode` | 10 | 19.174 | 33.063 | 47.678 | 1,659.274 |
+| `JsonStateStore.commit` | 10 | 2,626.656 | 4,465.803 | 5,281.603 | 12,124.034 |
+| `JsonlAuditSink.append` | 10 | 439.265 | 942.543 | 1,130.699 | 8,930.071 |
+| `GameEngine.apply` | 20 | 5.319 | 12.495 | 13.455 | 39.683 |
+| `GameState` construction | 20 | 1.603 | 1.715 | 1.897 | 1,477.901 |
+| `StateCodec.encode` | 20 | 30.204 | 33.690 | 38.893 | 134.612 |
+| `JsonStateStore.commit` | 20 | 3,151.912 | 4,812.153 | 5,430.066 | 18,597.039 |
+| `JsonlAuditSink.append` | 20 | 572.557 | 922.328 | 1,107.075 | 19,358.726 |
+
+These are component diagnostics, not end-to-end Minecraft tick timings. Engine, state-construction, and encoding p99 values are below the 50,000 µs 20 TPS budget in this run. Filesystem percentiles are specific to this machine and do not establish production-host durability or latency. The isolated maxima show why p50/p95/p99 and max are all recorded.
 
 ## License
 

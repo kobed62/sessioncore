@@ -11,7 +11,7 @@ public sealed interface GameAction
 		permits GameAction.PairPlayers, GameAction.StartSession, GameAction.PauseSession,
 		GameAction.ResumeSession, GameAction.EndSession, GameAction.AdvanceTick,
 		GameAction.AdjustTime, GameAction.UnpairPlayer, GameAction.PlayerDied, GameAction.AcknowledgeNotices,
-		GameAction.ReconcilePartnerDeath, GameAction.AssignTask, GameAction.RerollTask, GameAction.SettleTask,
+		GameAction.ReconcilePartnerDeath, GameAction.DistributeTasks, GameAction.RerollTask, GameAction.SettleTask,
 		GameAction.BiomeObserved, GameAction.DistributeRoles, GameAction.ClearRole,
 		GameAction.AutoPairPlayers, GameAction.ResetSessionCore {
 
@@ -65,12 +65,7 @@ public sealed interface GameAction
 		}
 	}
 
-	record AssignTask(UUID duoId, UUID assignmentId) implements GameAction {
-		public AssignTask {
-			Objects.requireNonNull(duoId, "duoId");
-			Objects.requireNonNull(assignmentId, "assignmentId");
-		}
-	}
+	record DistributeTasks() implements GameAction { }
 
 	record RerollTask(UUID duoId, UUID expectedAssignmentId, UUID replacementAssignmentId) implements GameAction {
 		public RerollTask {

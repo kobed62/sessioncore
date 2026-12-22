@@ -23,7 +23,8 @@ public record GameState(
 		Map<UUID, TaskAssignment> taskAssignmentsByDuo,
 		Map<UUID, java.util.List<Notice>> noticesByPlayer,
 		Map<UUID, PendingPartnerDeath> pendingPartnerDeaths,
-		RoleAssignment roleAssignment
+		RoleAssignment roleAssignment,
+		Map<UUID, UUID> playerToDuo
 ) {
 	public GameState(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
 			Map<UUID, Duo> duos) {
@@ -44,7 +45,15 @@ public record GameState(
 	public GameState(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
 			Map<UUID, Duo> duos, Map<UUID, TaskAssignment> taskAssignmentsByDuo,
 			Map<UUID, java.util.List<Notice>> noticesByPlayer, Map<UUID, PendingPartnerDeath> pendingPartnerDeaths) {
-		this(revision, phase, sessionNumber, settings, duos, taskAssignmentsByDuo, noticesByPlayer, pendingPartnerDeaths, null);
+		this(revision, phase, sessionNumber, settings, duos, taskAssignmentsByDuo, noticesByPlayer, pendingPartnerDeaths, null, Map.of());
+	}
+
+	public GameState(long revision, SessionPhase phase, int sessionNumber, SessionSettings settings,
+			Map<UUID, Duo> duos, Map<UUID, TaskAssignment> taskAssignmentsByDuo,
+			Map<UUID, java.util.List<Notice>> noticesByPlayer, Map<UUID, PendingPartnerDeath> pendingPartnerDeaths,
+			RoleAssignment roleAssignment) {
+		this(revision, phase, sessionNumber, settings, duos, taskAssignmentsByDuo, noticesByPlayer,
+				pendingPartnerDeaths, roleAssignment, Map.of());
 	}
 
 	public GameState {
@@ -86,6 +95,12 @@ public record GameState(
 			}
 		}
 		duos = Map.copyOf(copiedDuos);
+		Map<UUID, UUID> reverseIndex = new HashMap<>(copiedDuos.size() * 2);
+		for (Duo duo : copiedDuos.values()) {
+			reverseIndex.put(duo.playerA(), duo.id());
+			reverseIndex.put(duo.playerB(), duo.id());
+		}
+		playerToDuo = Map.copyOf(reverseIndex);
 		Map<UUID, TaskAssignment> copiedAssignments = new HashMap<>();
 		Set<UUID> assignmentIds = new HashSet<>();
 		for (Map.Entry<UUID, TaskAssignment> entry : taskAssignmentsByDuo.entrySet()) {
@@ -123,12 +138,13 @@ public record GameState(
 			if (phase != SessionPhase.ACTIVE && phase != SessionPhase.PAUSED) throw new IllegalArgumentException("Role assignment requires an active or paused session");
 			if (roleAssignment.sessionNumber() != sessionNumber) throw new IllegalArgumentException("Role assignment must belong to the current session");
 			for (UUID member : roleAssignment.memberIds()) {
-				boolean eligible = copiedDuos.values().stream().anyMatch(duo -> duo.remainingTicks() > 0 && (duo.playerA().equals(member) || duo.playerB().equals(member)));
-				if (!eligible) throw new IllegalArgumentException("Role members must belong to an eligible duo");
+				Duo memberDuo = copiedDuos.get(reverseIndex.get(member));
+				if (memberDuo == null || memberDuo.remainingTicks() == 0)
+					throw new IllegalArgumentException("Role members must belong to an eligible duo");
 			}
 			if (!roleAssignment.societyMemberIds().isEmpty()) {
-				long distinctSocietyDuos = roleAssignment.societyMemberIds().stream().map(member -> copiedDuos.values().stream()
-					.filter(duo -> duo.playerA().equals(member) || duo.playerB().equals(member)).findFirst().orElseThrow().id()).distinct().count();
+				long distinctSocietyDuos = roleAssignment.societyMemberIds().stream()
+					.map(reverseIndex::get).distinct().count();
 				if (distinctSocietyDuos != 2) throw new IllegalArgumentException("Secret Society members must come from different duos");
 			}
 		}
@@ -136,6 +152,18 @@ public record GameState(
 
 	public static GameState empty(SessionSettings settings) {
 		return new GameState(0, SessionPhase.IDLE, 0, settings, Map.of());
+	}
+
+	/** Finds a player's duo through the immutable index derived from {@link #duos()}. */
+	public java.util.Optional<Duo> findDuoByPlayer(UUID playerId) {
+		Objects.requireNonNull(playerId, "playerId");
+		UUID duoId = playerToDuo.get(playerId);
+		return duoId == null ? java.util.Optional.empty() : java.util.Optional.of(duos.get(duoId));
+	}
+
+	/** Returns the other member's UUID when the player is paired. */
+	public java.util.Optional<UUID> findPartnerId(UUID playerId) {
+		return findDuoByPlayer(playerId).map(duo -> duo.playerA().equals(playerId) ? duo.playerB() : duo.playerA());
 	}
 
 	public static GameState create(

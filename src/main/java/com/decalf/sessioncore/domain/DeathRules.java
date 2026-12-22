@@ -25,18 +25,13 @@ public final class DeathRules {
 		if (state.phase() != SessionPhase.ACTIVE) {
 			return Transition.noChange(state, "Death has no SessionCore penalty outside an active session");
 		}
-		Duo duo = state.duos().values().stream()
-				.filter(candidate -> candidate.playerA().equals(action.victimId())
-						|| candidate.playerB().equals(action.victimId()))
-				.findFirst().orElse(null);
+		Duo duo = state.findDuoByPlayer(action.victimId()).orElse(null);
 		if (duo == null) return Transition.noChange(state, "Unpaired player death has no SessionCore penalty");
 		if (duo.remainingTicks() == 0) return Transition.noChange(state, "Eliminated duo receives no further death penalty");
 		boolean verifiedPlayerDamage = action.cause() == GameAction.DeathCause.PLAYER
 				|| action.cause() == GameAction.DeathCause.PROJECTILE;
 		Duo attackerDuo = (verifiedPlayerDamage ? action.creditedPlayerId() : java.util.Optional.<UUID>empty())
-				.filter(id -> !id.equals(action.victimId())).flatMap(id ->
-				state.duos().values().stream().filter(candidate -> candidate.playerA().equals(id)
-						|| candidate.playerB().equals(id)).findFirst()).orElse(null);
+				.filter(id -> !id.equals(action.victimId())).flatMap(state::findDuoByPlayer).orElse(null);
 		if (attackerDuo != null && (attackerDuo.id().equals(duo.id()) || attackerDuo.remainingTicks() == 0)) {
 			attackerDuo = null;
 		}

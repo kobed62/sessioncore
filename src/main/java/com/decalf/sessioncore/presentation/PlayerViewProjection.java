@@ -18,25 +18,20 @@ public final class PlayerViewProjection {
 	public static Optional<PublicPlayerView> publicView(GameState state, UUID playerId) {
 		Objects.requireNonNull(state, "state");
 		Objects.requireNonNull(playerId, "playerId");
-		return findDuo(state, playerId).map(duo -> new PublicPlayerView(
+		return state.findDuoByPlayer(playerId).map(duo -> new PublicPlayerView(
 				LifeTierRules.derive(duo.remainingTicks(), state.settings())));
 	}
 
 	public static PrivatePlayerView privateView(GameState state, UUID playerId, boolean faulted) {
 		Objects.requireNonNull(state, "state");
 		Objects.requireNonNull(playerId, "playerId");
-		Optional<Duo> duo = findDuo(state, playerId);
+		Optional<Duo> duo = state.findDuoByPlayer(playerId);
 		if (duo.isEmpty()) {
 			return new PrivatePlayerView(OptionalLong.empty(), Optional.empty(), state.phase(), faulted);
 		}
 		Duo value = duo.orElseThrow();
 		return new PrivatePlayerView(OptionalLong.of(value.remainingTicks()),
 				Optional.of(LifeTierRules.derive(value.remainingTicks(), state.settings())), state.phase(), faulted);
-	}
-
-	private static Optional<Duo> findDuo(GameState state, UUID playerId) {
-		return state.duos().values().stream()
-				.filter(duo -> duo.playerA().equals(playerId) || duo.playerB().equals(playerId)).findFirst();
 	}
 
 	public record PublicPlayerView(LifeTier tier) {

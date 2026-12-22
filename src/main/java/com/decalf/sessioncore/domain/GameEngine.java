@@ -36,7 +36,7 @@ public final class GameEngine {
 
 		return switch (action) {
 			case GameAction.PairPlayers pair -> duoRules.pair(state, pair, context);
-			case GameAction.StartSession ignored -> sessionRules.start(state, context.nextSessionSettings(), context.taskCatalog());
+			case GameAction.StartSession ignored -> sessionRules.start(state, context.nextSessionSettings());
 			case GameAction.PauseSession ignored -> sessionRules.pause(state);
 			case GameAction.ResumeSession ignored -> sessionRules.resume(state);
 			case GameAction.EndSession ignored -> sessionRules.end(state);
@@ -46,7 +46,7 @@ public final class GameEngine {
 			case GameAction.PlayerDied death -> deathRules.playerDied(state, death);
 			case GameAction.AcknowledgeNotices acknowledge -> noticeRules.acknowledge(state, acknowledge);
 			case GameAction.ReconcilePartnerDeath reconcile -> partnerDeathRules.reconcile(state, reconcile);
-			case GameAction.AssignTask assign -> taskRules.assignToDuo(state, assign, context.taskCatalog());
+			case GameAction.DistributeTasks ignored -> taskRules.distribute(state, context.taskCatalog());
 			case GameAction.RerollTask reroll -> taskRules.reroll(state, reroll, context.taskCatalog());
 			case GameAction.SettleTask settle -> taskRules.settle(state, settle);
 			case GameAction.BiomeObserved observed -> taskRules.observeBiome(state, observed);

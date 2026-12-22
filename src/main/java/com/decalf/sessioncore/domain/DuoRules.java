@@ -22,7 +22,7 @@ public final class DuoRules {
 		List<UUID> candidates = new java.util.ArrayList<>(action.playerIds());
 		candidates.sort(java.util.Comparator.comparing(UUID::toString));
 		for (UUID candidate : candidates) {
-			if (state.duos().values().stream().anyMatch(duo -> duo.playerA().equals(candidate) || duo.playerB().equals(candidate)))
+			if (state.findDuoByPlayer(candidate).isPresent())
 				return Transition.rejected(state, "Every selected player must be unpaired");
 		}
 		int pairCount = candidates.size() / 2;
@@ -66,12 +66,8 @@ public final class DuoRules {
 		if (state.duos().containsKey(action.duoId())) {
 			return Transition.rejected(state, "Duo ID is already in use");
 		}
-		for (Duo existing : state.duos().values()) {
-			if (existing.playerA().equals(action.playerA()) || existing.playerB().equals(action.playerA())
-					|| existing.playerA().equals(action.playerB()) || existing.playerB().equals(action.playerB())) {
-				return Transition.rejected(state, "A player already belongs to a duo");
-			}
-		}
+		if (state.findDuoByPlayer(action.playerA()).isPresent() || state.findDuoByPlayer(action.playerB()).isPresent())
+			return Transition.rejected(state, "A player already belongs to a duo");
 		SessionSettings pairingSettings = state.phase() == SessionPhase.IDLE || state.phase() == SessionPhase.ENDED
 				? context.nextSessionSettings() : state.settings();
 		if (state.duos().values().stream().anyMatch(duo -> duo.remainingTicks() > pairingSettings.maximumBalanceTicks())) {
@@ -105,9 +101,7 @@ public final class DuoRules {
 		if (state.phase() == SessionPhase.ACTIVE) {
 			return Transition.rejected(state, "Duos cannot be changed during an active session");
 		}
-		Duo target = state.duos().values().stream()
-				.filter(duo -> duo.playerA().equals(action.playerId()) || duo.playerB().equals(action.playerId()))
-				.findFirst().orElse(null);
+		Duo target = state.findDuoByPlayer(action.playerId()).orElse(null);
 		if (target == null) return Transition.rejected(state, "Player does not belong to a duo");
 		long revision;
 		try {

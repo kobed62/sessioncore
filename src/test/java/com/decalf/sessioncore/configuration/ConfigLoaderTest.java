@@ -58,7 +58,7 @@ class ConfigLoaderTest {
 		assertEquals(1_728_000, snapshot.gameplay().initialBalanceTicks());
 		assertEquals(12_096_000, snapshot.gameplay().maximumBalanceTicks());
 		assertEquals(72_000, snapshot.gameplay().deathPenaltyTicks());
-		assertEquals(EliminationPolicy.STATUS_ONLY, snapshot.gameplay().eliminationPolicy());
+		assertEquals(EliminationPolicy.SPECTATOR, snapshot.gameplay().eliminationPolicy());
 		assertEquals(RoleKind.BOOGEYMAN, snapshot.gameplay().roleKind());
 		assertEquals(HudMode.ACTION_BAR, snapshot.presentation().hud());
 		assertEquals(60, snapshot.storage().checkpointSeconds());

@@ -34,6 +34,7 @@ loom {
 		}
 	}
 	runs {
+		def m8RunRoot = project.findProperty('sessioncoreM8RunDir')
 		def clientNames = ["Alice", "Bob", "Charlie", "Dana", "Test05", "Test06", "Test07", "Test08", "Test09"]
 		clientNames.eachWithIndex { username, index ->
 			def clientNumber = index + 1
@@ -41,9 +42,15 @@ loom {
 				client()
 				ideConfigGenerated(true)
 				name = "Client ${clientNumber} (${username})"
-				programArgs "--username", username, "--quickPlayMultiplayer", "127.0.0.1:25565"
-				runDir = "run/client${clientNumber}"
+				programArgs "--username", username, "--quickPlayMultiplayer",
+						m8RunRoot == null ? "127.0.0.1:25565" : "127.0.0.1:25566"
+				runDir = m8RunRoot == null ? "run/client${clientNumber}" : "${m8RunRoot}/client${clientNumber}"
 			}
+		}
+		create("m8Server") {
+			server()
+			runDir = m8RunRoot == null ? "run/m8-server" : "${m8RunRoot}/server"
+			programArgs "--port", "25566"
 		}
 	}
 }
@@ -63,6 +70,25 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.named('test', Test).configure {
 	useJUnitPlatform()
+}
+
+tasks.register('performanceBenchmark', JavaExec) {
+	group = 'verification'
+	description = 'Runs local SessionCore tick and durable-save diagnostics for 2, 8, and 32 duos.'
+	dependsOn tasks.named('testClasses')
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'com.decalf.sessioncore.performance.SessionCorePerformanceBenchmark'
+}
+
+tasks.register('prepareM8FaultFixture', JavaExec) {
+	group = 'verification'
+	description = 'Prepares an isolated M8 startup fault fixture under the selected run directory.'
+	dependsOn tasks.named('testClasses')
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'com.decalf.sessioncore.performance.StorageFaultFixtureGenerator'
+	def scenario = project.findProperty('sessioncoreM8Scenario') ?: 'clean'
+	def runRoot = project.findProperty('sessioncoreM8RunDir') ?: 'run/m8-server'
+	args scenario, runRoot
 }
 
 // Let common JUnit tests exercise client-only pure presentation code without making main depend on client.

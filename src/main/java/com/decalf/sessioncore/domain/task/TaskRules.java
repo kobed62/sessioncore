@@ -23,28 +23,33 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
-/** Pure, reproducible assignment selection for session start. */
+/** Pure, reproducible assignment and settlement rules for secret tasks. */
 public final class TaskRules {
-	public Transition assignToDuo(GameState state, GameAction.AssignTask action, Optional<TaskCatalog> catalog) {
+	public Transition distribute(GameState state, Optional<TaskCatalog> catalog) {
 		Objects.requireNonNull(state, "state");
-		Objects.requireNonNull(action, "action");
-		if (!isMutablePhase(state.phase())) return Transition.rejected(state, "Tasks can be assigned only while ACTIVE or PAUSED");
-		Duo duo = state.duos().get(action.duoId());
-		if (duo == null) return Transition.rejected(state, "Duo does not exist");
-		if (duo.remainingTicks() == 0) return Transition.rejected(state, "Eliminated duos cannot receive a task");
-		TaskAssignment existing = state.taskAssignmentsByDuo().get(duo.id());
-		if (isCurrentPending(existing, state)) return Transition.rejected(state, "Duo already has a pending task; reroll or settle it first");
+		Objects.requireNonNull(catalog, "catalog");
+		if (state.phase() != SessionPhase.ACTIVE) return Transition.rejected(state, "Tasks can be distributed only during an active session");
 		if (catalog.isEmpty()) return Transition.rejected(state, "A valid task catalog is required");
-		if (assignmentIdInUse(state, action.assignmentId())) return Transition.rejected(state, "Assignment ID is already in use");
-		TaskDefinition definition = select(catalog.orElseThrow(), action.assignmentId().toString());
-		TaskAssignment assignment = new TaskAssignment(action.assignmentId(), duo.id(), state.sessionNumber(), definition,
-				TaskStatus.PENDING, 0);
+		if (catalog.orElseThrow().definitions().isEmpty()) return Transition.rejected(state, "Task catalog has no assignable tasks");
+
+		List<Duo> unassigned = state.duos().values().stream()
+				.filter(duo -> duo.remainingTicks() > 0)
+				.filter(duo -> {
+					TaskAssignment existing = state.taskAssignmentsByDuo().get(duo.id());
+					return existing == null || existing.sessionNumber() != state.sessionNumber();
+				})
+				.sorted(Comparator.comparing(duo -> duo.id().toString())).toList();
+		if (unassigned.isEmpty()) return Transition.noChange(state, "Eligible duos already have a task for this session");
+
+		Map<UUID, TaskAssignment> newAssignments = assign(state.sessionNumber(), unassigned, catalog.orElseThrow());
 		Map<UUID, TaskAssignment> assignments = new HashMap<>(state.taskAssignmentsByDuo());
-		assignments.put(duo.id(), assignment);
+		assignments.putAll(newAssignments);
+		List<PlannedEffect> effects = unassigned.stream().map(duo -> (PlannedEffect) delivery(duo,
+				newAssignments.get(duo.id()))).toList();
 		long revision = nextRevision(state);
 		if (revision < 0) return Transition.rejected(state, "Revision cannot be incremented");
 		GameState changed = withTasks(state, revision, state.phase(), state.duos(), assignments);
-		return Transition.accepted(changed, "Task assigned to duo", List.of(delivery(duo, assignment)));
+		return Transition.accepted(changed, "Tasks assigned to " + newAssignments.size() + " eligible duo(s)", effects);
 	}
 
 	public Transition reroll(GameState state, GameAction.RerollTask action, Optional<TaskCatalog> catalog) {
@@ -135,8 +140,7 @@ public final class TaskRules {
 		Objects.requireNonNull(state, "state");
 		Objects.requireNonNull(action, "action");
 		if (state.phase() != SessionPhase.ACTIVE) return Transition.noChange(state, "Biome tasks are inactive outside ACTIVE");
-		Duo duo = state.duos().values().stream().filter(candidate -> candidate.playerA().equals(action.playerId())
-				|| candidate.playerB().equals(action.playerId())).findFirst().orElse(null);
+		Duo duo = state.findDuoByPlayer(action.playerId()).orElse(null);
 		if (duo == null || duo.remainingTicks() == 0) return Transition.noChange(state, "Player is not eligible for a biome task");
 		TaskAssignment assignment = state.taskAssignmentsByDuo().get(duo.id());
 		if (assignment == null || assignment.sessionNumber() != state.sessionNumber() || assignment.status() != TaskStatus.PENDING
@@ -251,12 +255,6 @@ public final class TaskRules {
 				+ " ticks (delta " + delta + "); tier " + tierBefore + " -> " + tierAfter);
 	}
 
-	private static TaskDefinition select(TaskCatalog catalog, String seed) {
-		List<TaskDefinition> definitions = catalog.definitions().stream().sorted(Comparator.comparing(TaskDefinition::id)).toList();
-		long selection = stableHash("sessioncore-task-assign-v1:" + seed);
-		return definitions.get((int) Long.remainderUnsigned(selection, definitions.size()));
-	}
-
 	private static TaskAssignment withStatus(TaskAssignment assignment, TaskStatus status) {
 		return new TaskAssignment(assignment.id(), assignment.duoId(), assignment.sessionNumber(),
 				assignment.definition(), status, assignment.progress());
@@ -264,10 +262,6 @@ public final class TaskRules {
 
 	private static PlannedEffect.DeliverTaskAssignment delivery(Duo duo, TaskAssignment assignment) {
 		return new PlannedEffect.DeliverTaskAssignment(assignment.id(), duo.id(), duo.playerA(), duo.playerB());
-	}
-
-	private static boolean isCurrentPending(TaskAssignment assignment, GameState state) {
-		return assignment != null && assignment.sessionNumber() == state.sessionNumber() && assignment.status() == TaskStatus.PENDING;
 	}
 
 	private static boolean assignmentIdInUse(GameState state, UUID id) {

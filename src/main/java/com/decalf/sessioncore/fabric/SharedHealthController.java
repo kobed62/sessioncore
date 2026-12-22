@@ -6,7 +6,9 @@ import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.SharedHealthRules;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 
 import java.util.ArrayDeque;
 import java.util.HashMap;
@@ -18,6 +20,8 @@ import java.util.UUID;
 
 /** Server-thread adapter for the live Minecraft health values of linked players. */
 final class SharedHealthController {
+	private static final double SOLO_MAX_HEALTH = 20.0;
+	private static final double DUO_MAX_HEALTH = 40.0;
 	private final MinecraftServer server;
 	private final Map<UUID, ArrayDeque<Float>> healthBeforeDamage = new HashMap<>();
 	private final Set<UUID> pendingReconciliations = new LinkedHashSet<>();
@@ -42,8 +46,22 @@ final class SharedHealthController {
 	void reconcileOnlineDuos(GameState state) {
 		assertServerThread();
 		naturalHealingDriverByDuo.clear();
+		for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+			Duo duo = state.findDuoByPlayer(player.getUUID()).orElse(null);
+			applyMaximumHealth(player, duo == null ? SOLO_MAX_HEALTH : DUO_MAX_HEALTH);
+		}
 		for (Duo duo : state.duos().values()) reconcile(duo);
 		pendingReconciliations.clear();
+	}
+
+	void initializeDuoHealth(Duo duo) {
+		assertServerThread();
+		for (UUID playerId : Set.of(duo.playerA(), duo.playerB())) {
+			ServerPlayer player = server.getPlayerList().getPlayer(playerId);
+			if (player == null) continue;
+			applyMaximumHealth(player, DUO_MAX_HEALTH);
+			player.setHealth(player.getMaxHealth());
+		}
 	}
 
 	void reconcileQueuedPlayers(GameState state) {
@@ -53,7 +71,8 @@ final class SharedHealthController {
 			ServerPlayer player = server.getPlayerList().getPlayer(playerId);
 			if (player == null) continue;
 			pendingReconciliations.remove(playerId);
-			Duo duo = findDuo(state, playerId);
+			Duo duo = state.findDuoByPlayer(playerId).orElse(null);
+			applyMaximumHealth(player, duo == null ? SOLO_MAX_HEALTH : DUO_MAX_HEALTH);
 			if (duo != null) reconcile(duo);
 		}
 	}
@@ -61,13 +80,15 @@ final class SharedHealthController {
 	void captureBeforeDamage(ServerPlayer player, GameState state) {
 		assertServerThread();
 		if (!isActive(state)) return;
-		Duo duo = findDuo(state, player.getUUID());
-		if (duo == null || server.getPlayerList().getPlayer(partnerId(duo, player.getUUID())) == null) return;
+		Duo duo = state.findDuoByPlayer(player.getUUID()).orElse(null);
+		if (duo == null) return;
+		ServerPlayer partner = server.getPlayerList().getPlayer(partnerId(duo, player.getUUID()));
+		if (partner == null) return;
 		reconcile(duo);
 		healthBeforeDamage.computeIfAbsent(player.getUUID(), ignored -> new ArrayDeque<>()).addLast(player.getHealth());
 	}
 
-	void applyObservedDamage(ServerPlayer damagedPlayer, GameState state) {
+	void applyObservedDamage(ServerPlayer damagedPlayer, DamageSource damageSource, GameState state) {
 		assertServerThread();
 		ArrayDeque<Float> observations = healthBeforeDamage.get(damagedPlayer.getUUID());
 		if (observations == null || observations.isEmpty()) return;
@@ -77,17 +98,20 @@ final class SharedHealthController {
 
 		float sourceHealthAfter = damagedPlayer.getHealth();
 		if (sourceHealthAfter >= healthBefore) return;
-		Duo duo = findDuo(state, damagedPlayer.getUUID());
+		Duo duo = state.findDuoByPlayer(damagedPlayer.getUUID()).orElse(null);
 		if (duo == null) return;
 		ServerPlayer partner = server.getPlayerList().getPlayer(partnerId(duo, damagedPlayer.getUUID()));
 		if (partner == null || !partner.isAlive() || partner.isDeadOrDying()) return;
-
 		float sharedHealth = SharedHealthRules.afterDamage(healthBefore, sourceHealthAfter, partner.getHealth(),
 				damagedPlayer.getMaxHealth(), partner.getMaxHealth());
 		damagedPlayer.setHealth(sharedHealth);
 		partner.setHealth(sharedHealth);
-		if (partner.connection.isAcceptingMessages())
-			partner.connection.send(new ClientboundHurtAnimationPacket(partner));
+		Vec3 damageOrigin = damageSource.getSourcePosition();
+		if (damageOrigin == null && damageSource.getDirectEntity() != null)
+			damageOrigin = damageSource.getDirectEntity().position();
+		if (damageOrigin == null) damageOrigin = partner.position();
+		partner.indicateDamage(damageOrigin.x - partner.getX(), damageOrigin.z - partner.getZ());
+		partner.level().broadcastDamageEvent(partner, damageSource);
 	}
 
 	void finishServerTick() {
@@ -100,7 +124,7 @@ final class SharedHealthController {
 			GameState state) {
 		assertServerThread();
 		if (!isActive(state) || sourceHealthAfter <= healthBefore) return false;
-		Duo duo = findDuo(state, source.getUUID());
+		Duo duo = state.findDuoByPlayer(source.getUUID()).orElse(null);
 		if (duo == null) return false;
 		ServerPlayer partner = server.getPlayerList().getPlayer(partnerId(duo, source.getUUID()));
 		if (partner == null || !partner.isAlive() || partner.isDeadOrDying()) return false;
@@ -110,7 +134,7 @@ final class SharedHealthController {
 		}
 
 		float sharedHealth = SharedHealthRules.afterHealing(healthBefore, sourceHealthAfter, partner.getHealth(),
-				source.getMaxHealth(), partner.getMaxHealth());
+			source.getMaxHealth(), partner.getMaxHealth());
 		source.setHealth(sharedHealth);
 		partner.setHealth(sharedHealth);
 		return false;
@@ -158,14 +182,15 @@ final class SharedHealthController {
 		playerB.setHealth(sharedHealth);
 	}
 
-	private static boolean isActive(GameState state) {
-		return state.phase() == SessionPhase.ACTIVE;
+	private static void applyMaximumHealth(ServerPlayer player, double maximum) {
+		var attribute = player.getAttribute(Attributes.MAX_HEALTH);
+		if (attribute == null || Double.compare(attribute.getBaseValue(), maximum) == 0) return;
+		attribute.setBaseValue(maximum);
+		if (player.getHealth() > player.getMaxHealth()) player.setHealth(player.getMaxHealth());
 	}
 
-	private static Duo findDuo(GameState state, UUID playerId) {
-		return state.duos().values().stream()
-				.filter(duo -> duo.playerA().equals(playerId) || duo.playerB().equals(playerId))
-				.findFirst().orElse(null);
+	private static boolean isActive(GameState state) {
+		return state.phase() == SessionPhase.ACTIVE;
 	}
 
 	private static UUID partnerId(Duo duo, UUID playerId) {

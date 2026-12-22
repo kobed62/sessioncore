@@ -51,7 +51,7 @@ final class SharedFoodController {
 			ServerPlayer player = server.getPlayerList().getPlayer(playerId);
 			if (player == null) continue;
 			pendingReconciliations.remove(playerId);
-			Duo duo = findDuo(state, playerId);
+			Duo duo = state.findDuoByPlayer(playerId).orElse(null);
 			if (duo != null) reconcile(duo);
 		}
 	}
@@ -134,17 +134,11 @@ final class SharedFoodController {
 	}
 
 	private static Duo activeDuo(GameState state, ServerPlayer player) {
-		return isActive(state) ? findDuo(state, player.getUUID()) : null;
+		return isActive(state) ? state.findDuoByPlayer(player.getUUID()).orElse(null) : null;
 	}
 
 	private static boolean isActive(GameState state) {
 		return state.phase() == SessionPhase.ACTIVE;
-	}
-
-	private static Duo findDuo(GameState state, UUID playerId) {
-		return state.duos().values().stream()
-				.filter(duo -> duo.playerA().equals(playerId) || duo.playerB().equals(playerId))
-				.findFirst().orElse(null);
 	}
 
 	private static UUID partnerId(Duo duo, UUID playerId) {

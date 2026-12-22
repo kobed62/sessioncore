@@ -33,6 +33,7 @@ public final class GameService {
 	private RuntimeFault fault = RuntimeFault.NONE;
 	private CriticalAction lastCriticalAction;
 	private PendingAction pendingAction;
+	private boolean executing;
 
 	public GameService(GameState initialState, GameEngine engine, StateStore store, EffectSink effects,
 			AuditSink audit, ThreadAccess threadAccess) {
@@ -101,6 +102,20 @@ public final class GameService {
 		assertServerThread();
 		Objects.requireNonNull(action, "action");
 		Objects.requireNonNull(context, "context");
+		if (executing) {
+			return new ActionResult(Transition.Outcome.REJECTED, visibleState, Optional.empty(),
+					"Reentrant game action rejected while another action is committing or publishing effects",
+					false, false, Optional.empty());
+		}
+		executing = true;
+		try {
+			return executeSingle(action, context, actorId);
+		} finally {
+			executing = false;
+		}
+	}
+
+	private ActionResult executeSingle(GameAction action, DecisionContext context, UUID actorId) {
 		if (fault != RuntimeFault.NONE) {
 			return ActionResult.blocked(visibleState, "Runtime is faulted: " + fault);
 		}
@@ -159,9 +174,8 @@ public final class GameService {
 				warning = Optional.of("State committed; effect failed: " + safeMessage(effectFailure));
 			}
 			try {
-				audit.append(new AuditSink.AuditEntry(metadata.timestamp(), metadata.actionId(),
-						auditActionType(action, before, candidate), actorId, candidate.revision(), before, candidate,
-						"ACCEPTED"));
+				audit.append(auditEntry(metadata.timestamp(), metadata.actionId(), action, actorId,
+						candidate.revision(), before, candidate, "COMMITTED"));
 			} catch (Exception auditFailure) {
 				warning = Optional.of(appendWarning(warning, "State committed; audit append failed: " + safeMessage(auditFailure)));
 			}
@@ -269,9 +283,8 @@ public final class GameService {
 					candidate.revision(), original.timestamp(), original.effects());
 			lastCriticalAction = metadata;
 			try {
-				audit.append(new AuditSink.AuditEntry(original.timestamp(), original.actionId(),
-						auditActionType(original.action(), original.before(), candidate), original.actorId(), candidate.revision(),
-						original.before(), candidate, "ACCEPTED_RECOVERED_NO_EFFECT_REPLAY"));
+				audit.append(auditEntry(original.timestamp(), original.actionId(), original.action(), original.actorId(),
+						candidate.revision(), original.before(), candidate, "COMMITTED_RECOVERED_NO_EFFECT_REPLAY"));
 			} catch (Exception auditFailure) {
 				return new RetryResult(RetryStatus.CONFIRMED,
 						"Retained candidate confirmed; effects were not replayed; audit append failed: "
@@ -300,97 +313,143 @@ public final class GameService {
 		return failure.getClass().getSimpleName();
 	}
 
-	private static String auditActionType(GameAction action, GameState before, GameState after) {
-		if (action instanceof GameAction.ResetSessionCore) {
-			return "ResetSessionCore:session=" + before.sessionNumber() + ":phase=" + before.phase()
-					+ ":removedDuos=" + before.duos().size();
-		}
-		if (action instanceof GameAction.AutoPairPlayers autoPair) {
-			return "AutoPairPlayers:players=" + autoPair.playerIds().stream().sorted().toList()
-					+ ":createdDuos=" + (after.duos().size() - before.duos().size());
-		}
-		if (action instanceof GameAction.DistributeRoles distribute) {
-			RoleAssignment assignment = after.roleAssignment();
-			return "DistributeRoles:assignment=" + distribute.assignmentId() + ":boogeyman="
-					+ (assignment == null ? "none" : assignment.boogeymanId()) + ":society="
-					+ (assignment == null ? "none" : assignment.societyMemberIds().stream().sorted().toList());
-		}
-		if (action instanceof GameAction.ClearRole) {
-			return "ClearRole:assignment=" + (before.roleAssignment() == null ? "none" : before.roleAssignment().id());
-		}
-		if (action instanceof GameAction.AssignTask assign) {
-			TaskAssignment task = after.taskAssignmentsByDuo().get(assign.duoId());
-			return "AssignTask:duo=" + assign.duoId() + ":assignment=" + assign.assignmentId()
-					+ (task == null ? "" : ":definition=" + task.definition().id());
-		}
-		if (action instanceof GameAction.RerollTask reroll) {
-			TaskAssignment replacement = after.taskAssignmentsByDuo().get(reroll.duoId());
-			return "RerollTask:duo=" + reroll.duoId() + ":old=" + reroll.expectedAssignmentId()
-					+ (replacement == null ? "" : ":new=" + replacement.id() + ":definition=" + replacement.definition().id());
-		}
-		if (action instanceof GameAction.SettleTask settle) {
-			Duo beforeDuo = before.duos().get(settle.duoId());
-			Duo afterDuo = after.duos().get(settle.duoId());
-			return "SettleTask:duo=" + settle.duoId() + ":assignment=" + settle.expectedAssignmentId()
-					+ ":outcome=" + settle.outcome() + (beforeDuo == null || afterDuo == null ? ""
-						: ":balance=" + beforeDuo.remainingTicks() + "->" + afterDuo.remainingTicks());
-		}
-		if (action instanceof GameAction.EndSession) {
-			StringBuilder summary = new StringBuilder("EndSession:taskOutcomes=");
-			boolean first = true;
-			for (TaskAssignment task : after.taskAssignmentsByDuo().values()) {
-				TaskAssignment previous = before.taskAssignmentsByDuo().get(task.duoId());
-				if (previous == null || !previous.id().equals(task.id()) || previous.status() != task.status()) {
-					if (!first) summary.append(',');
-					summary.append(task.id()).append(':').append(task.status());
-					first = false;
-				}
-			}
-			return summary.toString();
-		}
-		if (action instanceof GameAction.PlayerDied death) {
-			Duo beforeDuo = findDuo(before, death.victimId());
-			if (beforeDuo != null) {
-				UUID partner = beforeDuo.playerA().equals(death.victimId()) ? beforeDuo.playerB() : beforeDuo.playerA();
-				Duo afterDuo = findDuo(after, death.victimId());
-				long afterTicks = afterDuo == null ? beforeDuo.remainingTicks() : afterDuo.remainingTicks();
-				String taskResult = after.taskAssignmentsByDuo().values().stream()
-						.filter(task -> {
-							TaskAssignment previous = before.taskAssignmentsByDuo().get(task.duoId());
-							return previous != null && previous.id().equals(task.id())
-									&& (previous.progress() != task.progress() || previous.status() != task.status());
-						}).map(task -> ":task=" + task.id() + ":progress=" + task.progress() + ":status=" + task.status())
-						.findFirst().orElse("");
-				return "PlayerDied:event=" + death.eventId() + ":victim=" + death.victimId()
-						+ ":partner=" + partner + ":cause=" + death.cause()
-						+ ":penalty=" + (beforeDuo.remainingTicks() - afterTicks)
-						+ ":balance=" + beforeDuo.remainingTicks() + "->" + afterTicks
-						+ death.creditedPlayerId().map(id -> ":credited=" + id).orElse("") + taskResult;
-			}
-			return "PlayerDied:event=" + death.eventId() + ":victim=" + death.victimId() + ":cause=" + death.cause();
-		}
-		if (action instanceof GameAction.AdjustTime adjust) {
-			Duo beforeDuo = findDuo(before, adjust.playerId());
-			Duo afterDuo = findDuo(after, adjust.playerId());
-			if (beforeDuo != null && afterDuo != null) {
-				LifeTier from = LifeTierRules.derive(beforeDuo.remainingTicks(), before.settings());
-				LifeTier to = LifeTierRules.derive(afterDuo.remainingTicks(), after.settings());
-				return "AdjustTime:" + adjust.operation() + ":" + adjust.seconds() + "s:player=" + adjust.playerId()
-						+ ":balance=" + beforeDuo.remainingTicks() + "->" + afterDuo.remainingTicks()
-						+ ":tier=" + from + "->" + to;
-			}
-			return "AdjustTime:" + adjust.operation() + ":" + adjust.seconds() + "s";
-		}
-		if (action instanceof GameAction.PairPlayers pair && pair.initialBalanceTicks().isPresent()) {
-			return "PairPlayers:initialBalance=" + pair.initialBalanceTicks().getAsLong() + "ticks";
-		}
-		return action.getClass().getSimpleName();
+	private static AuditSink.AuditEntry auditEntry(Instant timestamp, UUID actionId, GameAction action,
+			UUID actorId, long revision, GameState before, GameState after, String outcome) {
+		return new AuditSink.AuditEntry(timestamp, actionId, auditActionName(action), actorId, revision,
+			outcome, auditDetails(action, before, after));
 	}
 
-	private static Duo findDuo(GameState state, java.util.UUID playerId) {
-		return state.duos().values().stream()
-				.filter(duo -> duo.playerA().equals(playerId) || duo.playerB().equals(playerId))
-				.findFirst().orElse(null);
+	private static String auditActionName(GameAction action) {
+		if (action instanceof GameAction.PairPlayers) return "DUO_PAIRED";
+		if (action instanceof GameAction.AutoPairPlayers) return "DUOS_PAIRED";
+		if (action instanceof GameAction.UnpairPlayer) return "DUO_UNPAIRED";
+		if (action instanceof GameAction.AdjustTime) return "DUO_TIME_CHANGED";
+		if (action instanceof GameAction.StartSession) return "SESSION_STARTED";
+		if (action instanceof GameAction.PauseSession) return "SESSION_PAUSED";
+		if (action instanceof GameAction.ResumeSession) return "SESSION_RESUMED";
+		if (action instanceof GameAction.EndSession) return "SESSION_ENDED";
+		if (action instanceof GameAction.ResetSessionCore) return "SESSIONCORE_RESET";
+		if (action instanceof GameAction.PlayerDied) return "PLAYER_DIED";
+		if (action instanceof GameAction.AcknowledgeNotices) return "NOTICES_ACKNOWLEDGED";
+		if (action instanceof GameAction.ReconcilePartnerDeath) return "PARTNER_DEATH_RECONCILED";
+		if (action instanceof GameAction.DistributeTasks) return "TASKS_DISTRIBUTED";
+		if (action instanceof GameAction.RerollTask) return "TASK_REROLLED";
+		if (action instanceof GameAction.SettleTask) return "TASK_SETTLED";
+		if (action instanceof GameAction.BiomeObserved) return "BIOME_TASK_COMPLETED";
+		if (action instanceof GameAction.DistributeRoles) return "ROLES_DISTRIBUTED";
+		if (action instanceof GameAction.ClearRole) return "ROLES_CLEARED";
+		return action.getClass().getSimpleName().replaceAll("(?<!^)([A-Z])", "_$1").toUpperCase(java.util.Locale.ROOT);
+	}
+
+	private static java.util.Map<String, Object> auditDetails(GameAction action, GameState before, GameState after) {
+		java.util.Map<String, Object> details = new java.util.LinkedHashMap<>();
+		if (action instanceof GameAction.DistributeRoles) {
+			RoleAssignment role = after.roleAssignment();
+			details.put("sessionNumber", after.sessionNumber());
+			details.put("roleCount", role == null ? 0 : role.participantIds().size());
+		} else if (action instanceof GameAction.PairPlayers pair) {
+			Duo duo = after.duos().get(pair.duoId());
+			details.put("duoId", pair.duoId().toString());
+			details.put("playerA", pair.playerA().toString());
+			details.put("playerB", pair.playerB().toString());
+			if (duo != null) details.put("initialBalanceTicks", duo.remainingTicks());
+		} else if (action instanceof GameAction.AutoPairPlayers autoPair) {
+			details.put("requestedPlayerCount", autoPair.playerIds().size());
+			details.put("createdDuoCount", Math.max(0, after.duos().size() - before.duos().size()));
+		} else if (action instanceof GameAction.UnpairPlayer unpair) {
+			Duo duo = before.findDuoByPlayer(unpair.playerId()).orElse(null);
+			details.put("playerId", unpair.playerId().toString());
+			if (duo != null) {
+				details.put("duoId", duo.id().toString());
+				details.put("removedBalanceTicks", duo.remainingTicks());
+			}
+		} else if (action instanceof GameAction.AdjustTime adjust) {
+			Duo oldDuo = before.findDuoByPlayer(adjust.playerId()).orElse(null);
+			Duo newDuo = after.findDuoByPlayer(adjust.playerId()).orElse(null);
+			details.put("playerId", adjust.playerId().toString());
+			details.put("operation", adjust.operation().name());
+			details.put("requestedSeconds", adjust.seconds());
+			if (oldDuo != null && newDuo != null) {
+				details.put("duoId", oldDuo.id().toString());
+				details.put("previousTicks", oldDuo.remainingTicks());
+				details.put("newTicks", newDuo.remainingTicks());
+				details.put("deltaTicks", newDuo.remainingTicks() - oldDuo.remainingTicks());
+				details.put("previousTier", LifeTierRules.derive(oldDuo.remainingTicks(), before.settings()).name());
+				details.put("newTier", LifeTierRules.derive(newDuo.remainingTicks(), after.settings()).name());
+			}
+		} else if (action instanceof GameAction.DistributeTasks) {
+			details.put("sessionNumber", after.sessionNumber());
+			details.put("newAssignmentCount", after.taskAssignmentsByDuo().values().stream()
+					.filter(task -> task.sessionNumber() == after.sessionNumber())
+					.filter(task -> {
+						TaskAssignment old = before.taskAssignmentsByDuo().get(task.duoId());
+						return old == null || !old.id().equals(task.id());
+					}).count());
+		} else if (action instanceof GameAction.RerollTask reroll) {
+			TaskAssignment old = before.taskAssignmentsByDuo().get(reroll.duoId());
+			TaskAssignment replacement = after.taskAssignmentsByDuo().get(reroll.duoId());
+			details.put("duoId", reroll.duoId().toString());
+			if (old != null) details.put("previousDefinitionId", old.definition().id());
+			if (replacement != null) details.put("newDefinitionId", replacement.definition().id());
+			details.put("previousAssignmentId", reroll.expectedAssignmentId().toString());
+			if (replacement != null) details.put("newAssignmentId", replacement.id().toString());
+		} else if (action instanceof GameAction.SettleTask settle) {
+			Duo oldDuo = before.duos().get(settle.duoId());
+			Duo newDuo = after.duos().get(settle.duoId());
+			details.put("duoId", settle.duoId().toString());
+			details.put("assignmentId", settle.expectedAssignmentId().toString());
+			details.put("taskOutcome", settle.outcome().name());
+			if (oldDuo != null && newDuo != null) {
+				details.put("previousTicks", oldDuo.remainingTicks());
+				details.put("newTicks", newDuo.remainingTicks());
+				details.put("deltaTicks", newDuo.remainingTicks() - oldDuo.remainingTicks());
+			}
+		} else if (action instanceof GameAction.PlayerDied death) {
+			details.put("eventId", death.eventId().toString());
+			details.put("victimId", death.victimId().toString());
+			details.put("cause", death.cause().name());
+			death.creditedPlayerId().ifPresent(id -> details.put("creditedPlayerId", id.toString()));
+			Duo oldDuo = before.findDuoByPlayer(death.victimId()).orElse(null);
+			Duo newDuo = after.findDuoByPlayer(death.victimId()).orElse(null);
+			if (oldDuo != null && newDuo != null) {
+				details.put("duoId", oldDuo.id().toString());
+				details.put("partnerId", oldDuo.playerA().equals(death.victimId())
+						? oldDuo.playerB().toString() : oldDuo.playerA().toString());
+				details.put("previousTicks", oldDuo.remainingTicks());
+				details.put("newTicks", newDuo.remainingTicks());
+				details.put("penaltyTicks", oldDuo.remainingTicks() - newDuo.remainingTicks());
+			}
+		} else if (action instanceof GameAction.ResetSessionCore) {
+			details.put("previousSessionNumber", before.sessionNumber());
+			details.put("previousPhase", before.phase().name());
+			details.put("removedDuoCount", before.duos().size());
+		} else if (action instanceof GameAction.EndSession) {
+			details.put("sessionNumber", before.sessionNumber());
+			details.put("failedTaskCount", after.taskAssignmentsByDuo().values().stream()
+					.filter(task -> task.sessionNumber() == before.sessionNumber() && task.status() == com.decalf.sessioncore.domain.task.TaskStatus.FAILED).count());
+			details.put("voidedTaskCount", after.taskAssignmentsByDuo().values().stream()
+					.filter(task -> task.sessionNumber() == before.sessionNumber() && task.status() == com.decalf.sessioncore.domain.task.TaskStatus.VOIDED).count());
+		} else if (action instanceof GameAction.BiomeObserved observed) {
+			details.put("playerId", observed.playerId().toString());
+			details.put("biomeKey", observed.biomeKey());
+			Duo duo = after.findDuoByPlayer(observed.playerId()).orElse(null);
+			if (duo != null) details.put("duoId", duo.id().toString());
+		} else if (action instanceof GameAction.AcknowledgeNotices acknowledge) {
+			details.put("recipientId", acknowledge.playerId().toString());
+			details.put("noticeCount", acknowledge.noticeIds().size());
+		} else if (action instanceof GameAction.ReconcilePartnerDeath reconcile) {
+			details.put("targetId", reconcile.targetId().toString());
+			details.put("eventId", reconcile.eventId().toString());
+		} else if (action instanceof GameAction.ClearRole) {
+			details.put("sessionNumber", before.sessionNumber());
+			details.put("hadAssignment", before.roleAssignment() != null);
+		} else if (action instanceof GameAction.StartSession || action instanceof GameAction.PauseSession
+				|| action instanceof GameAction.ResumeSession) {
+			details.put("sessionNumber", after.sessionNumber());
+		} else {
+			details.put("sessionNumber", after.sessionNumber());
+		}
+		return java.util.Map.copyOf(details);
 	}
 
 	private static String appendWarning(Optional<String> current, String next) {

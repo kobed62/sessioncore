@@ -53,7 +53,7 @@ class GameServiceBootstrapTest {
 		store.commitResult = new StateStore.Uncertain("rename outcome unknown", Optional.of(active));
 		GameServiceBootstrap.Blocked blocked = (GameServiceBootstrap.Blocked) GameServiceBootstrap.start(
 				store, DEFAULTS, EffectSink.noop(), AuditSink.noop(), () -> true);
-		assertTrue(blocked.reason().contains("PAUSED recovery"));
+		assertTrue(blocked.reason().contains("safe recovered state"));
 		assertEquals(1, store.commits);
 	}
 

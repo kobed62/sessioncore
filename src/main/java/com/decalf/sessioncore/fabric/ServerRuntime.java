@@ -16,6 +16,7 @@ import com.decalf.sessioncore.domain.PendingPartnerDeath;
 import com.decalf.sessioncore.domain.SessionPhase;
 import com.decalf.sessioncore.domain.task.TaskAssignment;
 import com.decalf.sessioncore.domain.task.TriggerSpec;
+import com.decalf.sessioncore.fabric.network.PresentationSoundSender;
 import com.decalf.sessioncore.persistence.JsonStateStore;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
@@ -50,6 +51,7 @@ public final class ServerRuntime implements AutoCloseable {
 	private TaskBookDeliveryService taskBookDeliveryService;
 	private TaskPresentationCoordinator taskPresentationCoordinator;
 	private RoleRevealCoordinator roleRevealCoordinator;
+	private PresentationSoundSender presentationSoundSender;
 	private KeepInventoryPolicy keepInventoryPolicy;
 	private String startupDiagnostic;
 	private String lastDeathEffectOutcome = "none";
@@ -79,7 +81,6 @@ public final class ServerRuntime implements AutoCloseable {
 		assertServerThread();
 		reconcileOnlinePlayers();
 		keepInventoryPolicy = new KeepInventoryPolicy(server);
-		keepInventoryPolicy.enforce("server startup");
 
 		try {
 			Set<String> knownBiomeKeys = server.registryAccess().lookupOrThrow(Registries.BIOME)
@@ -96,7 +97,8 @@ public final class ServerRuntime implements AutoCloseable {
 		taskBookDeliveryService = new TaskBookDeliveryService();
 		taskPresentationCoordinator = new TaskPresentationCoordinator(server,
 				new com.decalf.sessioncore.fabric.network.TaskPresentationSender(server));
-		roleRevealCoordinator = new RoleRevealCoordinator(server);
+		presentationSoundSender = new PresentationSoundSender(server);
+		roleRevealCoordinator = new RoleRevealCoordinator(server, presentationSoundSender);
 		minecraftEffects = new MinecraftEffects(server, pendingNoticeAcknowledgements::addLast,
 				this::queueOnlineNoticeDelivery, this::queueTaskProjection,
 				() -> keepInventoryPolicy.enforce("before soulmate death"), taskPresentationCoordinator::observeCommitted,
@@ -106,6 +108,7 @@ public final class ServerRuntime implements AutoCloseable {
 				minecraftEffects, new JsonlAuditSink(worldRoot), server::isSameThread);
 		if (startup instanceof GameServiceBootstrap.Ready ready) {
 			gameService = ready.service();
+			keepInventoryPolicy.enforce("server startup after successful state bootstrap");
 			checkpoints = new CheckpointCoordinator(gameService, configSnapshot.storage().checkpointSeconds(), System.nanoTime());
 			warnIfEmptyServerMayPause(ready.service().state().settings().tickOfflineDuos()
 					|| configSnapshot.gameplay().tickOfflineDuos());
@@ -205,7 +208,7 @@ public final class ServerRuntime implements AutoCloseable {
 		if (!started) return;
 		try {
 			serverTick++;
-			if (serverTick % 20 == 0 && keepInventoryPolicy != null
+			if (gameService != null && serverTick % 20 == 0 && keepInventoryPolicy != null
 					&& keepInventoryPolicy.enforce("periodic policy check")) {
 				reconcilePendingPartnerDeaths();
 			}
@@ -250,9 +253,7 @@ public final class ServerRuntime implements AutoCloseable {
 		for (ServerPlayer player : server.getPlayerList().getPlayers()) {
 			if (gameService.isFaulted()) return;
 			var state = gameService.state();
-			var duo = state.duos().values().stream().filter(candidate -> candidate.remainingTicks() > 0
-					&& (candidate.playerA().equals(player.getUUID()) || candidate.playerB().equals(player.getUUID())))
-				.findFirst().orElse(null);
+			var duo = state.findDuoByPlayer(player.getUUID()).filter(candidate -> candidate.remainingTicks() > 0).orElse(null);
 			if (duo == null) continue;
 			TaskAssignment assignment = state.taskAssignmentsByDuo().get(duo.id());
 			if (assignment == null || assignment.sessionNumber() != state.sessionNumber()
@@ -295,6 +296,7 @@ public final class ServerRuntime implements AutoCloseable {
 		onlinePlayers.playerDisconnected(Objects.requireNonNull(playerId, "playerId"));
 		sharedHealth.playerDisconnected(playerId);
 		sharedFood.playerDisconnected(playerId);
+		if (presentationSoundSender != null) presentationSoundSender.playerDisconnected(playerId);
 		pendingNoticeDeliveries.remove(playerId);
 		pendingTaskProjections.remove(playerId);
 		taskProjectionRetryAt.remove(playerId);
@@ -327,10 +329,10 @@ public final class ServerRuntime implements AutoCloseable {
 		}
 	}
 
-	public void applyObservedHealthDamage(ServerPlayer player) {
+	public void applyObservedHealthDamage(ServerPlayer player, DamageSource source) {
 		assertServerThread();
 		if (gameService != null && !gameService.isFaulted()) {
-			sharedHealth.applyObservedDamage(player, gameService.state());
+			sharedHealth.applyObservedDamage(player, source, gameService.state());
 		}
 	}
 
@@ -366,10 +368,21 @@ public final class ServerRuntime implements AutoCloseable {
 		}
 	}
 
+	public void initializeNewDuoHealth(GameState before, GameState after) {
+		assertServerThread();
+		if (gameService == null || gameService.isFaulted()) return;
+		for (Duo duo : after.duos().values()) {
+			if (!before.duos().containsKey(duo.id())) sharedHealth.initializeDuoHealth(duo);
+		}
+	}
+
 	public void resetLinkedVitalRuntimeState() {
 		assertServerThread();
 		sharedHealth.resetTransientState();
 		sharedFood.clear();
+		if (gameService != null && !gameService.isFaulted()) {
+			sharedHealth.reconcileOnlineDuos(gameService.state());
+		}
 	}
 
 	public void playerDied(ServerPlayer player, DamageSource damageSource) {
@@ -633,14 +646,12 @@ public final class ServerRuntime implements AutoCloseable {
 
 	private void queuePostAnimationBook(UUID playerId, UUID assignmentId, long committedRevision) {
 		GameState state = gameService.state();
-		for (Duo duo : state.duos().values()) {
-			if (!duo.playerA().equals(playerId) && !duo.playerB().equals(playerId)) continue;
-			TaskAssignment assignment = state.taskAssignmentsByDuo().get(duo.id());
-			if (assignment == null || !assignment.id().equals(assignmentId)) return;
-			queueTaskProjection(TaskProjectionRequest.postAnimationBook(playerId, assignmentId, duo.id(),
-					assignment.sessionNumber(), Math.max(committedRevision, state.revision())));
-			return;
-		}
+		Duo duo = state.findDuoByPlayer(playerId).orElse(null);
+		if (duo == null) return;
+		TaskAssignment assignment = state.taskAssignmentsByDuo().get(duo.id());
+		if (assignment == null || !assignment.id().equals(assignmentId)) return;
+		queueTaskProjection(TaskProjectionRequest.postAnimationBook(playerId, assignmentId, duo.id(),
+				assignment.sessionNumber(), Math.max(committedRevision, state.revision())));
 	}
 
 	public com.decalf.sessioncore.fabric.network.TaskPresentationSender.SendResult sendTestAnimation(ServerPlayer player) {
@@ -716,6 +727,8 @@ public final class ServerRuntime implements AutoCloseable {
 		taskPresentationCoordinator = null;
 		if (roleRevealCoordinator != null) roleRevealCoordinator.clear();
 		roleRevealCoordinator = null;
+		if (presentationSoundSender != null) presentationSoundSender.clear();
+		presentationSoundSender = null;
 		taskBookDeliveryService = null;
 		keepInventoryPolicy = null;
 		sharedHealth.clear();

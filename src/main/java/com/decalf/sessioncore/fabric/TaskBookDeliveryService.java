@@ -105,9 +105,7 @@ final class TaskBookDeliveryService {
 	private static TaskAssignment desiredAssignment(UUID playerId, GameState state) {
 		if (state.phase() != SessionPhase.ACTIVE && state.phase() != SessionPhase.PAUSED
 				&& state.phase() != SessionPhase.ENDED) return null;
-		Duo duo = state.duos().values().stream()
-				.filter(candidate -> candidate.playerA().equals(playerId) || candidate.playerB().equals(playerId))
-				.findFirst().orElse(null);
+		Duo duo = state.findDuoByPlayer(playerId).orElse(null);
 		if (duo == null) return null;
 		TaskAssignment assignment = state.taskAssignmentsByDuo().get(duo.id());
 		return assignment != null && assignment.sessionNumber() == state.sessionNumber() ? assignment : null;

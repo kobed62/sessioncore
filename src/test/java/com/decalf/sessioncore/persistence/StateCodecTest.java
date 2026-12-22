@@ -11,6 +11,8 @@ import com.decalf.sessioncore.domain.task.TaskDefinition;
 import com.decalf.sessioncore.domain.task.TaskStatus;
 import com.decalf.sessioncore.domain.task.TriggerSpec;
 import com.decalf.sessioncore.domain.GameAction;
+import com.decalf.sessioncore.domain.RoleAdminRules;
+import com.decalf.sessioncore.domain.RoleAssignment;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -19,6 +21,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -39,6 +42,7 @@ class StateCodecTest {
 		for (GameState state : states) {
 			String json = codec.encode(state);
 			assertEquals(state, codec.decode(json));
+			assertFalse(json.contains("playerToDuo"));
 			assertTrue(json.contains("\"maxSeconds\": 604800"));
 			assertTrue(json.contains("\"remainingTicks\": 1234567"));
 		}
@@ -104,7 +108,8 @@ class StateCodecTest {
 
 		String json = codec.encode(GameState.empty(SessionSettings.defaults()));
 		StateCodecException failure = assertThrows(
-			StateCodecException.class, () -> codec.decode(json.replace("\"schemaVersion\": 4", "\"schemaVersion\": 5"))
+			StateCodecException.class, () -> codec.decode(json.replace("\"schemaVersion\": " + StateCodec.SCHEMA_VERSION,
+					"\"schemaVersion\": " + (StateCodec.SCHEMA_VERSION + 1)))
 		);
 		assertEquals(StateCodecException.Kind.UNSUPPORTED_SCHEMA, failure.kind());
 	}
@@ -121,7 +126,7 @@ class StateCodecTest {
 		assertTrue(json.contains("\"penaltyTicks\": 20"));
 
 		String legacy = codec.encode(GameState.empty(SessionSettings.defaults()))
-				.replace("\"schemaVersion\": 4", "\"schemaVersion\": 1")
+				.replace("\"schemaVersion\": " + StateCodec.SCHEMA_VERSION, "\"schemaVersion\": 1")
 				.replace("  \"taskAssignments\": [],\n", "")
 				.replace("  \"noticesByPlayer\": {\n  },\n", "")
 				.replace("  \"pendingPartnerDeaths\": [],\n", "");
@@ -129,12 +134,12 @@ class StateCodecTest {
 		assertTrue(oldState.noticesByPlayer().isEmpty());
 		assertTrue(oldState.pendingPartnerDeaths().isEmpty());
 		String schemaTwo = codec.encode(GameState.empty(SessionSettings.defaults()))
-				.replace("\"schemaVersion\": 4", "\"schemaVersion\": 2")
+				.replace("\"schemaVersion\": " + StateCodec.SCHEMA_VERSION, "\"schemaVersion\": 2")
 				.replace("  \"taskAssignments\": [],\n", "")
 				.replace("  \"pendingPartnerDeaths\": [],\n", "");
 		assertTrue(codec.decode(schemaTwo).pendingPartnerDeaths().isEmpty());
 		String schemaThree = codec.encode(GameState.empty(SessionSettings.defaults()))
-				.replace("\"schemaVersion\": 4", "\"schemaVersion\": 3")
+				.replace("\"schemaVersion\": " + StateCodec.SCHEMA_VERSION, "\"schemaVersion\": 3")
 				.replace("  \"taskAssignments\": [],\n", "");
 		assertTrue(codec.decode(schemaThree).taskAssignmentsByDuo().isEmpty());
 	}
@@ -148,9 +153,10 @@ class StateCodecTest {
 		String json = codec.encode(state);
 		assertEquals(state, codec.decode(json));
 		assertTrue(json.contains("pendingPartnerDeaths"));
-		String duplicate = json.replace("  ]\n}", "    , {\n      \"eventId\": \"" + marker.eventId()
+		String duplicateEntry = "    {\n      \"eventId\": \"" + marker.eventId()
 				+ "\",\n      \"duoId\": \"" + marker.duoId() + "\",\n      \"victimId\": \"" + marker.victimId()
-				+ "\",\n      \"targetId\": \"" + target + "\"\n    }\n  ]\n}");
+				+ "\",\n      \"targetId\": \"" + target + "\"\n    },\n";
+		String duplicate = json.replace("\"pendingPartnerDeaths\": [\n", "\"pendingPartnerDeaths\": [\n" + duplicateEntry);
 		assertEquals(StateCodecException.Kind.INVALID_STATE, assertThrows(StateCodecException.class,
 				() -> codec.decode(duplicate)).kind());
 	}
@@ -167,6 +173,28 @@ class StateCodecTest {
 
 		assertEquals(state, codec.decode(codec.encode(state)));
 		assertEquals(definition, codec.decode(codec.encode(state)).taskAssignmentsByDuo().get(duo.id()).definition());
+	}
+
+	@Test
+	void roundTripsCompletePrivateRoleDistribution() {
+		UUID duoOne = UUID.randomUUID();
+		UUID duoTwo = UUID.randomUUID();
+		UUID alice = UUID.randomUUID();
+		UUID bob = UUID.randomUUID();
+		UUID charlie = UUID.randomUUID();
+		UUID dana = UUID.randomUUID();
+		GameState active = GameState.create(0, SessionPhase.ACTIVE, 1, SessionSettings.defaults(), List.of(
+				new Duo(duoOne, alice, bob, 100), new Duo(duoTwo, charlie, dana, 100)));
+		GameState distributed = new RoleAdminRules().distribute(active,
+				new GameAction.DistributeRoles(UUID.randomUUID())).state();
+
+		String json = codec.encode(distributed);
+		GameState decoded = codec.decode(json);
+		RoleAssignment role = decoded.roleAssignment();
+		assertEquals(distributed, decoded);
+		assertEquals(4, role.participantIds().size());
+		assertEquals(2, role.societyMemberIds().size());
+		assertTrue(json.contains("societyCodeword"));
 	}
 
 	@Test

@@ -49,29 +49,38 @@ class TaskRulesTest {
 	}
 
 	@Test
-	void startCreatesOneSnapshotPerPositiveTimeDuoAndOnePostCommitDeliveryEffect() {
+	void sessionStartLeavesTasksUnassignedUntilExplicitDistribution() {
 		GameState initial = GameState.create(7, SessionPhase.IDLE, 0, SETTINGS, List.of(FIRST, SECOND, ELIMINATED));
 		Transition started = new GameEngine().apply(initial, new GameAction.StartSession(), new DecisionContext(SETTINGS, CATALOG));
 
 		assertEquals(Transition.Outcome.ACCEPTED, started.outcome());
 		assertTrue(started.requiresCommit());
-		assertEquals(2, started.state().taskAssignmentsByDuo().size());
-		assertFalse(started.state().taskAssignmentsByDuo().containsKey(ELIMINATED.id()));
-		assertEquals(2, started.effects().size());
-		assertTrue(started.effects().stream().allMatch(PlannedEffect.DeliverTaskAssignment.class::isInstance));
-		for (PlannedEffect effect : started.effects()) {
+		assertTrue(started.state().taskAssignmentsByDuo().isEmpty());
+		assertTrue(started.effects().isEmpty());
+
+		Transition distributed = new GameEngine().apply(started.state(), new GameAction.DistributeTasks(),
+				new DecisionContext(SETTINGS, CATALOG));
+		assertEquals(2, distributed.state().taskAssignmentsByDuo().size());
+		assertFalse(distributed.state().taskAssignmentsByDuo().containsKey(ELIMINATED.id()));
+		assertEquals(2, distributed.effects().size());
+		assertTrue(distributed.effects().stream().allMatch(PlannedEffect.DeliverTaskAssignment.class::isInstance));
+		for (PlannedEffect effect : distributed.effects()) {
 			PlannedEffect.DeliverTaskAssignment delivery = (PlannedEffect.DeliverTaskAssignment) effect;
 			Duo recipientDuo = initial.duos().get(delivery.duoId());
 			assertEquals(Set.of(recipientDuo.playerA(), recipientDuo.playerB()), Set.of(delivery.playerA(), delivery.playerB()));
 		}
-		assertEquals(8, started.state().revision());
+		assertEquals(9, distributed.state().revision());
+		Transition repeated = new GameEngine().apply(distributed.state(), new GameAction.DistributeTasks(),
+				new DecisionContext(SETTINGS, CATALOG));
+		assertEquals(Transition.Outcome.NO_CHANGE, repeated.outcome());
+		assertEquals(distributed.state(), repeated.state());
 	}
 
 	@Test
-	void pauseAndResumePreserveAssignmentIdsDefinitionsAndProgress() {
+	void pauseAndResumePreserveAssignedTaskIdsDefinitionsAndProgress() {
 		GameState initial = GameState.create(0, SessionPhase.IDLE, 0, SETTINGS, List.of(FIRST));
 		GameEngine engine = new GameEngine();
-		GameState started = engine.apply(initial, new GameAction.StartSession(), new DecisionContext(SETTINGS, CATALOG)).state();
+		GameState started = startAndDistribute(engine, initial);
 		Map<UUID, TaskAssignment> assignments = started.taskAssignmentsByDuo();
 		GameState paused = engine.apply(started, new GameAction.PauseSession(), DecisionContext.usingCurrentSettings(started)).state();
 		GameState resumed = engine.apply(paused, new GameAction.ResumeSession(), DecisionContext.usingCurrentSettings(paused)).state();
@@ -80,19 +89,19 @@ class TaskRulesTest {
 	}
 
 	@Test
-	void startWithoutCatalogRejectsWithoutChangingExistingSnapshot() {
+	void startWithoutCatalogStillBeginsWithNoTasks() {
 		GameState initial = GameState.create(1, SessionPhase.IDLE, 0, SETTINGS, List.of(FIRST));
-		Transition rejected = new GameEngine().apply(initial, new GameAction.StartSession(), new DecisionContext(SETTINGS));
-		assertEquals(Transition.Outcome.REJECTED, rejected.outcome());
-		assertSame(initial, rejected.state());
-		assertTrue(rejected.effects().isEmpty());
+		Transition started = new GameEngine().apply(initial, new GameAction.StartSession(), new DecisionContext(SETTINGS));
+		assertEquals(Transition.Outcome.ACCEPTED, started.outcome());
+		assertTrue(started.state().taskAssignmentsByDuo().isEmpty());
+		assertTrue(started.effects().isEmpty());
 	}
 
 	@Test
 	void completionAndFailureApplyOneBoundedDeltaAndRejectStaleOrRepeatedSettlement() {
 		GameEngine engine = new GameEngine();
 		GameState initial = GameState.create(0, SessionPhase.IDLE, 0, SETTINGS, List.of(FIRST));
-		GameState active = engine.apply(initial, new GameAction.StartSession(), new DecisionContext(SETTINGS, CATALOG)).state();
+		GameState active = startAndDistribute(engine, initial);
 		TaskAssignment task = active.taskAssignmentsByDuo().get(FIRST.id());
 		GameState completed = engine.apply(active, new GameAction.SettleTask(FIRST.id(), task.id(), TaskOutcome.COMPLETE),
 				DecisionContext.usingCurrentSettings(active)).state();
@@ -107,8 +116,7 @@ class TaskRulesTest {
 	@Test
 	void rerollChangesDefinitionAndIdWithoutChangingTimeAndRejectsSingleDefinitionCatalog() {
 		GameEngine engine = new GameEngine();
-		GameState active = engine.apply(GameState.create(0, SessionPhase.IDLE, 0, SETTINGS, List.of(FIRST)),
-				new GameAction.StartSession(), new DecisionContext(SETTINGS, CATALOG)).state();
+		GameState active = startAndDistribute(engine, GameState.create(0, SessionPhase.IDLE, 0, SETTINGS, List.of(FIRST)));
 		TaskAssignment old = active.taskAssignmentsByDuo().get(FIRST.id());
 		Transition rerolled = engine.apply(active, new GameAction.RerollTask(FIRST.id(), old.id(), UUID.randomUUID()),
 				new DecisionContext(SETTINGS, CATALOG));
@@ -126,8 +134,7 @@ class TaskRulesTest {
 	@Test
 	void endFailsPendingTaskOnceAndEliminationVoidsIt() {
 		GameEngine engine = new GameEngine();
-		GameState active = engine.apply(GameState.create(0, SessionPhase.IDLE, 0, SETTINGS, List.of(FIRST)),
-				new GameAction.StartSession(), new DecisionContext(SETTINGS, CATALOG)).state();
+		GameState active = startAndDistribute(engine, GameState.create(0, SessionPhase.IDLE, 0, SETTINGS, List.of(FIRST)));
 		TaskAssignment task = active.taskAssignmentsByDuo().get(FIRST.id());
 		GameState ended = engine.apply(active, new GameAction.EndSession(), DecisionContext.usingCurrentSettings(active)).state();
 		assertEquals(SessionPhase.ENDED, ended.phase());
@@ -135,8 +142,7 @@ class TaskRulesTest {
 		assertEquals(com.decalf.sessioncore.domain.TimeRules.subtractTicks(FIRST.remainingTicks(),
 				SessionSettings.secondsToTicks(task.definition().penaltySeconds())),
 				ended.duos().get(FIRST.id()).remainingTicks());
-		GameState fresh = engine.apply(GameState.create(0, SessionPhase.IDLE, 0, SETTINGS, List.of(FIRST)),
-				new GameAction.StartSession(), new DecisionContext(SETTINGS, CATALOG)).state();
+		GameState fresh = startAndDistribute(engine, GameState.create(0, SessionPhase.IDLE, 0, SETTINGS, List.of(FIRST)));
 		Duo nearZero = new Duo(FIRST.id(), FIRST.playerA(), FIRST.playerB(), 1);
 		GameState activeNearZero = new GameState(fresh.revision(), fresh.phase(), fresh.sessionNumber(), fresh.settings(),
 				Map.of(nearZero.id(), nearZero), fresh.taskAssignmentsByDuo(), fresh.noticesByPlayer(), fresh.pendingPartnerDeaths());
@@ -192,5 +198,10 @@ class TaskRulesTest {
 				Map.of(FIRST.id(), terminal), Map.of(), Map.of());
 		assertEquals(Transition.Outcome.NO_CHANGE, engine.apply(failed, observation, DecisionContext.usingCurrentSettings(failed)).outcome());
 		assertThrows(IllegalArgumentException.class, () -> new GameAction.BiomeObserved(FIRST.playerA(), "Badlands"));
+	}
+
+	private static GameState startAndDistribute(GameEngine engine, GameState initial) {
+		GameState started = engine.apply(initial, new GameAction.StartSession(), new DecisionContext(SETTINGS)).state();
+		return engine.apply(started, new GameAction.DistributeTasks(), new DecisionContext(SETTINGS, CATALOG)).state();
 	}
 }

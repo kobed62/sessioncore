@@ -1,12 +1,9 @@
 package com.decalf.sessioncore.audit;
 
 import com.decalf.sessioncore.application.AuditSink;
-import com.decalf.sessioncore.domain.GameState;
-import com.decalf.sessioncore.persistence.StateCodec;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -21,7 +18,6 @@ import java.util.Objects;
 public final class JsonlAuditSink implements AuditSink {
 	private static final long MAX_ACTIVE_BYTES = 16L * 1024 * 1024;
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
-	private static final StateCodec STATE_CODEC = new StateCodec();
 	private final Path path;
 
 	public JsonlAuditSink(Path worldRoot) {
@@ -37,15 +33,20 @@ public final class JsonlAuditSink implements AuditSink {
 	public void append(AuditEntry entry) throws IOException {
 		Objects.requireNonNull(entry, "entry");
 		JsonObject json = new JsonObject();
-		json.addProperty("timestamp", entry.timestamp().toString());
+		json.addProperty("ts", entry.timestamp().toString());
 		json.addProperty("actionId", entry.actionId().toString());
-		json.addProperty("actionType", entry.actionType());
-		if (entry.actorId() == null) json.add("actorId", null);
-		else json.addProperty("actorId", entry.actorId().toString());
+		json.addProperty("action", entry.action());
+		if (entry.actorId() == null) json.add("actor", null);
+		else json.addProperty("actor", entry.actorId().toString());
 		json.addProperty("revision", entry.revision());
-		json.add("before", stateTree(entry.before()));
-		json.add("after", stateTree(entry.after()));
 		json.addProperty("outcome", entry.outcome());
+		JsonObject details = new JsonObject();
+		entry.details().forEach((key, value) -> {
+			if (value instanceof String text) details.addProperty(key, text);
+			else if (value instanceof Number number) details.addProperty(key, number);
+			else if (value instanceof Boolean bool) details.addProperty(key, bool);
+		});
+		json.add("details", details);
 		byte[] line = (GSON.toJson(json) + "\n").getBytes(StandardCharsets.UTF_8);
 		Files.createDirectories(path.getParent());
 		rotateIfNeeded(line.length);
@@ -64,10 +65,4 @@ public final class JsonlAuditSink implements AuditSink {
 		Files.move(path, rotated, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
 	}
 
-	private static com.google.gson.JsonElement stateTree(GameState state) {
-		com.google.gson.JsonObject tree = JsonParser.parseString(STATE_CODEC.encode(Objects.requireNonNull(state, "state"))).getAsJsonObject();
-		com.google.gson.JsonElement role = tree.get("roleAssignment");
-		if (role != null && role.isJsonObject()) role.getAsJsonObject().remove("privateCodeword");
-		return tree;
-	}
 }

@@ -163,6 +163,39 @@ class JsonStateStoreTest {
 		assertEquals(candidate, new StateCodec().decode(Files.readString(store.statePath())));
 	}
 
+	@Test
+	void backupPreparationFailureLeavesCurrentStateUntouched() throws IOException {
+		JsonStateStore ordinaryStore = store();
+		GameState current = state(0, SessionPhase.IDLE, 0, 100);
+		ordinaryStore.commit(current);
+		FaultingOperations operations = new FaultingOperations(new NioStateFileOperations(), Failure.BACKUP_WRITE,
+				ordinaryStore.backupTemporaryPath());
+		JsonStateStore faultingStore = new JsonStateStore(temporaryDirectory.resolve("world"), new StateCodec(), operations);
+
+		assertInstanceOf(StateStore.Uncommitted.class,
+				faultingStore.commit(state(1, SessionPhase.ACTIVE, 1, 100)));
+
+		assertEquals(current, new StateCodec().decode(Files.readString(ordinaryStore.statePath())));
+		assertFalse(Files.exists(ordinaryStore.backupPath()));
+	}
+
+	@Test
+	void uncertainReplacementWithDifferentDiskStateIsPreservedForOperatorRecovery() throws IOException {
+		JsonStateStore ordinaryStore = store();
+		GameState current = state(0, SessionPhase.IDLE, 0, 100);
+		ordinaryStore.commit(current);
+		GameState unrelated = state(2, SessionPhase.PAUSED, 1, 80);
+		FaultingOperations operations = new FaultingOperations(new NioStateFileOperations(), Failure.DIFFERENT_STATE,
+				ordinaryStore.statePath(), unrelated);
+		JsonStateStore faultingStore = new JsonStateStore(temporaryDirectory.resolve("world"), new StateCodec(), operations);
+
+		StateStore.Uncertain result = assertInstanceOf(StateStore.Uncertain.class,
+				faultingStore.commit(state(1, SessionPhase.ACTIVE, 1, 100)));
+
+		assertEquals(Optional.of(unrelated), result.observedState());
+		assertEquals(unrelated, new StateCodec().decode(Files.readString(ordinaryStore.statePath())));
+	}
+
 	private JsonStateStore store() {
 		return new JsonStateStore(temporaryDirectory.resolve("world"));
 	}
@@ -180,19 +213,28 @@ class JsonStateStoreTest {
 	private enum Failure {
 		BEFORE_STATE_REPLACE,
 		AFTER_STATE_REPLACE,
-		DIRECTORY_SYNC
+		DIRECTORY_SYNC,
+		BACKUP_WRITE,
+		DIFFERENT_STATE
 	}
 
 	private static final class FaultingOperations implements StateFileOperations {
 		private final StateFileOperations delegate;
 		private final Failure failure;
 		private final Path statePath;
+		private final GameState replacementState;
 		private boolean failed;
 
 		private FaultingOperations(StateFileOperations delegate, Failure failure, Path statePath) {
+			this(delegate, failure, statePath, null);
+		}
+
+		private FaultingOperations(StateFileOperations delegate, Failure failure, Path statePath,
+				GameState replacementState) {
 			this.delegate = delegate;
 			this.failure = failure;
 			this.statePath = statePath;
+			this.replacementState = replacementState;
 		}
 
 		@Override
@@ -207,6 +249,10 @@ class JsonStateStoreTest {
 
 		@Override
 		public void writeAndForce(Path path, byte[] contents) throws IOException {
+			if (!failed && failure == Failure.BACKUP_WRITE && path.equals(statePath)) {
+				failed = true;
+				throw new IOException("injected backup preparation failure");
+			}
 			delegate.writeAndForce(path, contents);
 		}
 
@@ -217,6 +263,11 @@ class JsonStateStoreTest {
 				throw new IOException("injected before replacement");
 			}
 			delegate.atomicReplace(source, target);
+			if (!failed && failure == Failure.DIFFERENT_STATE && target.equals(statePath)) {
+				failed = true;
+				Files.writeString(target, new StateCodec().encode(replacementState));
+				throw new IOException("injected competing replacement");
+			}
 			if (!failed && failure == Failure.AFTER_STATE_REPLACE && target.equals(statePath)) {
 				failed = true;
 				throw new IOException("injected after replacement");

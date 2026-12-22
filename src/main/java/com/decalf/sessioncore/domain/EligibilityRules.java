@@ -21,7 +21,7 @@ public final class EligibilityRules {
 		}
 		Map<UUID, TaskAssignment> cleanedAssignments = TaskRules.voidPendingAssignments(assignments, ineligibleDuoIds);
 		RoleAssignment role = phase == SessionPhase.ACTIVE || phase == SessionPhase.PAUSED
-				? new RoleRules().revokeIneligible(before.roleAssignment(), duos).orElse(null) : null;
+			? new RoleRules().revokeIneligible(before.roleAssignment(), duos).orElse(null) : null;
 		return new Snapshot(Map.copyOf(duos), cleanedAssignments, role);
 	}
 

@@ -1,0 +1,11 @@
+{
+	"role_suspense": {
+		"sounds": ["sessioncore:role_suspense"]
+	},
+	"role_reveal": {
+		"sounds": ["sessioncore:role_reveal"]
+	},
+	"secret_task": {
+		"sounds": ["sessioncore:secret_task"]
+	}
+}

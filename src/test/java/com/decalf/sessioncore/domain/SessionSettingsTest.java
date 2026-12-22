@@ -13,7 +13,7 @@ class SessionSettingsTest {
 		assertEquals(1_152_000, DomainTestFixtures.SETTINGS.greenThresholdTicks());
 		assertEquals(576_000, DomainTestFixtures.SETTINGS.yellowThresholdTicks());
 		assertEquals(72_000, DomainTestFixtures.SETTINGS.deathPenaltyTicks());
-		assertEquals(EliminationPolicy.STATUS_ONLY, DomainTestFixtures.SETTINGS.eliminationPolicy());
+		assertEquals(EliminationPolicy.SPECTATOR, DomainTestFixtures.SETTINGS.eliminationPolicy());
 		assertEquals(RoleKind.BOOGEYMAN, DomainTestFixtures.SETTINGS.roleKind());
 	}
 

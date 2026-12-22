@@ -1,6 +1,8 @@
 package com.decalf.sessioncore.client.network;
 
 import com.decalf.sessioncore.client.animation.AnimationManager;
+import com.decalf.sessioncore.client.audio.PresentationSoundPlayer;
+import com.decalf.sessioncore.fabric.network.PresentationSoundPayloadV1;
 import com.decalf.sessioncore.fabric.network.TaskPresentationPayloadV1;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -15,7 +17,7 @@ public final class ClientPresentationReceiver {
 	private static final AtomicReference<ClientPacketListener> CURRENT = new AtomicReference<>();
 	private ClientPresentationReceiver() { }
 
-	public static void register(AnimationManager manager) {
+	public static void register(AnimationManager manager, PresentationSoundPlayer sounds) {
 		ClientPlayNetworking.registerGlobalReceiver(TaskPresentationPayloadV1.TYPE, (payload, context) -> {
 			long generation = GENERATIONS.get();
 			Minecraft client = context.client();
@@ -24,13 +26,24 @@ public final class ClientPresentationReceiver {
 			boolean ready = AnimationManager.readyToStart(client);
 			manager.receive(payload, generation, System.nanoTime(), ready);
 		});
+		ClientPlayNetworking.registerGlobalReceiver(PresentationSoundPayloadV1.TYPE, (payload, context) -> {
+			long generation = GENERATIONS.get();
+			ClientPacketListener connection = CURRENT.get();
+			if (connection == null || connection != context.player().connection) return;
+			sounds.receive(payload, generation);
+		});
 		ClientPlayConnectionEvents.INIT.register((handler, client) -> {
 			long generation = GENERATIONS.incrementAndGet();
 			CURRENT.set(handler);
 			manager.newConnection(generation);
+			sounds.newConnection(generation);
 		});
 		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
-			if (CURRENT.compareAndSet(handler, null)) manager.disconnect(GENERATIONS.get());
+			if (CURRENT.compareAndSet(handler, null)) {
+				long generation = GENERATIONS.get();
+				manager.disconnect(generation);
+				sounds.disconnect(generation);
+			}
 		});
 	}
 }

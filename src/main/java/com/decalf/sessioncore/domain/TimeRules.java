@@ -15,9 +15,7 @@ public final class TimeRules {
 		} catch (IllegalArgumentException | ArithmeticException invalid) {
 			return Transition.rejected(state, "Seconds must be nonnegative and fit in the supported tick range");
 		}
-		Duo target = state.duos().values().stream()
-				.filter(duo -> duo.playerA().equals(action.playerId()) || duo.playerB().equals(action.playerId()))
-				.findFirst().orElse(null);
+		Duo target = state.findDuoByPlayer(action.playerId()).orElse(null);
 		if (target == null) return Transition.rejected(state, "Player does not belong to a duo");
 		long maximum = state.settings().maximumBalanceTicks();
 		if (action.operation() == GameAction.TimeOperation.SET && requestedTicks > maximum) {

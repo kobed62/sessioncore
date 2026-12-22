@@ -11,6 +11,7 @@ import com.decalf.sessioncore.domain.task.TriggerSpec;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class GameEngineTest {
@@ -154,6 +155,10 @@ class GameEngineTest {
 		assertEquals(4, result.state().revision());
 		assertEquals(nextSettings, result.state().settings());
 		assertEquals(550, result.state().duos().get(DomainTestFixtures.DUO_ONE).remainingTicks());
+		assertTrue(result.state().taskAssignmentsByDuo().isEmpty(), "Session start must leave tasks unassigned");
+		assertTrue(result.effects().stream().noneMatch(PlannedEffect.DeliverTaskAssignment.class::isInstance));
+		assertNull(result.state().roleAssignment(), "Session start must leave roles undistributed");
+		assertTrue(result.effects().stream().noneMatch(PlannedEffect.DeliverRole.class::isInstance));
 	}
 
 	@Test

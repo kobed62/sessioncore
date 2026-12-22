@@ -60,9 +60,6 @@ final class ProducerCommands {
 						.executes(context -> clearRole(context.getSource()))));
 		dispatcher.register(Commands.literal("task")
 				.then(Commands.literal("current").executes(context -> currentTask(context.getSource())))
-				.then(Commands.literal("assign").requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
-						.then(Commands.argument("duo", StringArgument.word()).suggests(suggestDuos())
-								.executes(context -> assignTask(context.getSource(), StringArgument.getString(context, "duo")))))
 				.then(Commands.literal("distribute")
 						.requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER)))
 						.executes(context -> distributeTasks(context.getSource())))
@@ -151,7 +148,10 @@ final class ProducerCommands {
 		GameService.ActionResult result = runtime.gameService().execute(
 				new GameAction.AutoPairPlayers(UUID.randomUUID(), offlineIds, balance),
 				new DecisionContext(runtime.configSnapshot().gameplay()), actorId(source));
-		if (result.committed()) runtime.reconcileLinkedHealth();
+		if (result.committed()) {
+			runtime.initializeNewDuoHealth(state, result.state());
+			runtime.reconcileLinkedHealth();
+		}
 		return reportCommittedAction(source, result);
 	}
 
@@ -177,7 +177,10 @@ final class ProducerCommands {
 		GameService.ActionResult result = runtime.gameService().execute(
 					new GameAction.AutoPairPlayers(UUID.randomUUID(), unpairedOnline, balance),
 					new DecisionContext(runtime.configSnapshot().gameplay()), actorId(source));
-		if (result.committed()) runtime.reconcileLinkedHealth();
+		if (result.committed()) {
+			runtime.initializeNewDuoHealth(state, result.state());
+			runtime.reconcileLinkedHealth();
+		}
 		return reportCommittedAction(source, result);
 	}
 
@@ -191,9 +194,7 @@ final class ProducerCommands {
 		if (state.phase() != SessionPhase.ACTIVE && state.phase() != SessionPhase.PAUSED) {
 			return failure(source, "You have no current task");
 		}
-		Duo duo = state.duos().values().stream()
-				.filter(candidate -> candidate.playerA().equals(player.getUUID()) || candidate.playerB().equals(player.getUUID()))
-				.findFirst().orElse(null);
+		Duo duo = state.findDuoByPlayer(player.getUUID()).orElse(null);
 		TaskAssignment assignment = duo == null ? null : state.taskAssignmentsByDuo().get(duo.id());
 		if (assignment == null || assignment.sessionNumber() != state.sessionNumber()) {
 			return failure(source, "Your duo has no current task assignment");
@@ -294,24 +295,24 @@ final class ProducerCommands {
 		return success(source, message.toString());
 	}
 
-	private int assignTask(CommandSourceStack source, String target) {
-		ServerRuntime runtime = readyRuntime(source);
-		if (runtime == null) return 0;
-		UUID duoId = resolveDuo(runtime, target);
-		if (duoId == null) return failure(source, "Target must be a duo UUID or an online member name");
-		GameService.ActionResult result = runtime.gameService().execute(new GameAction.AssignTask(duoId, UUID.randomUUID()),
-				new DecisionContext(runtime.configSnapshot().gameplay(), runtime.configSnapshot().taskCatalog()), actorId(source));
-		return reportCommittedAction(source, result);
-	}
-
 	private int distributeTasks(CommandSourceStack source) {
 		ServerRuntime runtime = readyRuntime(source);
 		if (runtime == null) return 0;
+		GameService.ActionResult result = runtime.gameService().execute(new GameAction.DistributeTasks(),
+				new DecisionContext(runtime.configSnapshot().gameplay(), runtime.configSnapshot().taskCatalog()), actorId(source));
+		if (result.runtimeFaulted() || result.outcome() == com.decalf.sessioncore.domain.Transition.Outcome.REJECTED) {
+			if (result.runtimeFaulted()) runtime.reconcileHud();
+			return failure(source, result.message());
+		}
 		int recipients = runtime.distributeCurrentTasks();
 		if (recipients < 0) return failure(source, "Secret tasks can only be distributed during an active session");
-		if (recipients == 0) return failure(source, "No online players have a current secret task");
-		return success(source, "Queued private secret task distribution for " + recipients
-				+ " online player(s); each sees the red cue, then the animation, then receives the book.");
+		int assignedDuos = (int) runtime.gameService().state().taskAssignmentsByDuo().values().stream()
+				.filter(assignment -> assignment.sessionNumber() == runtime.gameService().state().sessionNumber())
+				.count();
+		int code = success(source, "Tasks assigned to " + assignedDuos + " duo(s); queued private distribution for "
+				+ recipients + " online player(s). Each sees the red cue, then the animation, then receives the book.");
+		result.warning().ifPresent(warning -> source.sendFailure(Component.literal(warning)));
+		return code;
 	}
 
 	private int rerollTask(CommandSourceStack source, String target) {
@@ -356,8 +357,7 @@ final class ProducerCommands {
 		} catch (IllegalArgumentException ignored) { }
 		ServerPlayer player = runtime.server().getPlayerList().getPlayerByName(target);
 		if (player == null) return null;
-		return state.duos().values().stream().filter(duo -> duo.playerA().equals(player.getUUID())
-				|| duo.playerB().equals(player.getUUID())).map(Duo::id).findFirst().orElse(null);
+		return state.findDuoByPlayer(player.getUUID()).map(Duo::id).orElse(null);
 	}
 
 	private SuggestionProvider<CommandSourceStack> suggestDuos() {
@@ -411,6 +411,7 @@ final class ProducerCommands {
 		ServerRuntime runtime = readyRuntime(source);
 		if (runtime == null) return 0;
 		GameService service = runtime.gameService();
+		GameState before = service.state();
 		SessionSettings settings = service.state().phase() == SessionPhase.IDLE || service.state().phase() == SessionPhase.ENDED
 				? runtime.configSnapshot().gameplay() : service.state().settings();
 		OptionalLong initialBalance = OptionalLong.empty();
@@ -429,6 +430,7 @@ final class ProducerCommands {
 		GameService.ActionResult result = service.execute(action, new DecisionContext(runtime.configSnapshot().gameplay()), actorId(source));
 		if (result.runtimeFaulted()) runtime.reconcileHud();
 		if (!result.committed()) return failure(source, result.message());
+		runtime.initializeNewDuoHealth(before, result.state());
 		runtime.reconcileLinkedHealth();
 		runtime.reconcileHud();
 		int code = success(source, "Paired " + playerA.getName().getString() + " and " + playerB.getName().getString()
@@ -465,8 +467,7 @@ final class ProducerCommands {
 		if (onlinePlayer != null) return onlinePlayer.getUUID();
 		try {
 			UUID parsed = UUID.fromString(target);
-			if (parsed.toString().equalsIgnoreCase(target) && runtime.gameService().state().duos().values().stream()
-					.anyMatch(duo -> duo.playerA().equals(parsed) || duo.playerB().equals(parsed))) return parsed;
+			if (parsed.toString().equalsIgnoreCase(target) && runtime.gameService().state().findDuoByPlayer(parsed).isPresent()) return parsed;
 		} catch (IllegalArgumentException ignored) {
 			// Names not online and UUIDs not in the roster are not resolved or materialized.
 		}
@@ -474,8 +475,7 @@ final class ProducerCommands {
 			String testName = testPlayerName(index);
 			if (testName.equalsIgnoreCase(target)) {
 				UUID testId = testPlayerId(testName);
-				if (runtime.gameService().state().duos().values().stream()
-						.anyMatch(duo -> duo.playerA().equals(testId) || duo.playerB().equals(testId))) return testId;
+				if (runtime.gameService().state().findDuoByPlayer(testId).isPresent()) return testId;
 			}
 		}
 		return null;

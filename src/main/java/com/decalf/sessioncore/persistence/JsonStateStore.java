@@ -12,6 +12,8 @@ import java.util.Objects;
 import java.util.Optional;
 
 public final class JsonStateStore implements StateStore {
+	private static final System.Logger LOGGER = System.getLogger(JsonStateStore.class.getName());
+	private static final long SLOW_COMMIT_NANOS = 50_000_000L;
 	private final Path directory;
 	private final Path statePath;
 	private final Path backupPath;
@@ -124,6 +126,20 @@ public final class JsonStateStore implements StateStore {
 
 	@Override
 	public CommitResult commit(GameState candidate) {
+		long startedAt = System.nanoTime();
+		try {
+			return commitInternal(candidate);
+		} finally {
+			long elapsed = System.nanoTime() - startedAt;
+			if (elapsed > SLOW_COMMIT_NANOS) {
+				LOGGER.log(System.Logger.Level.WARNING,
+						"SessionCore state commit took {0} ms (threshold {1} ms); includes backup and force operations",
+						elapsed / 1_000_000.0, SLOW_COMMIT_NANOS / 1_000_000L);
+			}
+		}
+	}
+
+	private CommitResult commitInternal(GameState candidate) {
 		Objects.requireNonNull(candidate, "candidate");
 		byte[] candidateBytes;
 		try {

@@ -30,6 +30,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.Set;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.function.Consumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.BiConsumer;
@@ -45,6 +46,7 @@ final class MinecraftEffects implements EffectSink {
 	private final Consumer<RoleAssignment> roleRevealQueue;
 	private final Consumer<RoleAssignment> roleRevealCancel;
 	private final ForcedDeathScope forcedDeathScope = new ForcedDeathScope();
+	private final Set<UUID> managedSpectators = new LinkedHashSet<>();
 
 	MinecraftEffects(MinecraftServer server, Consumer<GameAction.AcknowledgeNotices> acknowledgmentQueue,
 			Consumer<UUID> noticeDeliveryQueue, Consumer<TaskProjectionRequest> taskProjectionQueue,
@@ -120,18 +122,24 @@ final class MinecraftEffects implements EffectSink {
 	}
 
 	void reconcileEliminationMode(ServerPlayer player, GameState state) {
-		if (state.settings().eliminationPolicy() != com.decalf.sessioncore.domain.EliminationPolicy.SPECTATOR) return;
-		Duo duo = state.duos().values().stream().filter(candidate -> candidate.playerA().equals(player.getUUID())
-				|| candidate.playerB().equals(player.getUUID())).findFirst().orElse(null);
-		if (duo != null && duo.remainingTicks() == 0) setSpectator(player);
+		if (state.settings().eliminationPolicy() != com.decalf.sessioncore.domain.EliminationPolicy.SPECTATOR) {
+			restoreSurvivalIfManaged(player.getUUID());
+			return;
+		}
+		Duo duo = state.findDuoByPlayer(player.getUUID()).orElse(null);
+		if (duo != null && duo.remainingTicks() == 0) setSpectatorIfNeeded(player);
+		else restoreSurvivalIfManaged(player.getUUID());
 	}
 
 	private void reconcileEliminationModes(GameState before, GameState committed) {
-		if (committed.settings().eliminationPolicy() != com.decalf.sessioncore.domain.EliminationPolicy.SPECTATOR) return;
+		if (committed.settings().eliminationPolicy() != com.decalf.sessioncore.domain.EliminationPolicy.SPECTATOR) {
+			for (UUID playerId : Set.copyOf(managedSpectators)) restoreSurvivalIfManaged(playerId);
+			return;
+		}
 		for (Duo duo : committed.duos().values()) {
 			if (duo.remainingTicks() == 0) {
-				setModeIfOnline(duo.playerA(), GameType.SPECTATOR);
-				setModeIfOnline(duo.playerB(), GameType.SPECTATOR);
+				setSpectatorIfOnline(duo.playerA());
+				setSpectatorIfOnline(duo.playerB());
 				continue;
 			}
 			Duo previous = before.duos().get(duo.id());
@@ -147,19 +155,25 @@ final class MinecraftEffects implements EffectSink {
 		}
 	}
 
-	private void setModeIfOnline(UUID playerId, GameType mode) {
+	private void setSpectatorIfOnline(UUID playerId) {
 		ServerPlayer player = server.getPlayerList().getPlayer(playerId);
-		if (player != null && player.gameMode.getGameModeForPlayer() != mode) player.gameMode.changeGameModeForPlayer(mode);
+		if (player != null) setSpectatorIfNeeded(player);
 	}
 
-	private void setSpectator(ServerPlayer player) {
-		if (player.gameMode.getGameModeForPlayer() != GameType.SPECTATOR)
+	private void setSpectatorIfNeeded(ServerPlayer player) {
+		if (player.gameMode.getGameModeForPlayer() != GameType.SPECTATOR) {
 			player.gameMode.changeGameModeForPlayer(GameType.SPECTATOR);
+			if (player.gameMode.getGameModeForPlayer() == GameType.SPECTATOR)
+				managedSpectators.add(player.getUUID());
+		}
 	}
 
 	private void restoreSurvivalIfManaged(UUID playerId) {
+		if (!managedSpectators.contains(playerId)) return;
 		ServerPlayer player = server.getPlayerList().getPlayer(playerId);
-		if (player != null && player.gameMode.getGameModeForPlayer() == GameType.SPECTATOR)
+		if (player == null) return;
+		managedSpectators.remove(playerId);
+		if (player.gameMode.getGameModeForPlayer() == GameType.SPECTATOR)
 			player.gameMode.changeGameModeForPlayer(GameType.SURVIVAL);
 	}
 

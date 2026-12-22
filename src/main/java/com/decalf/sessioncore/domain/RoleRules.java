@@ -35,8 +35,14 @@ public final class RoleRules {
 
 	public Optional<RoleAssignment> revokeIneligible(RoleAssignment assignment, Map<UUID, Duo> duos) {
 		if (assignment == null) return Optional.empty();
+		java.util.Map<UUID, UUID> playerToDuo = new java.util.HashMap<>(duos.size() * 2);
+		for (Duo duo : duos.values()) {
+			playerToDuo.put(duo.playerA(), duo.id());
+			playerToDuo.put(duo.playerB(), duo.id());
+		}
 		for (UUID member : assignment.memberIds()) {
-			Duo duo = duos.values().stream().filter(candidate -> candidate.playerA().equals(member) || candidate.playerB().equals(member)).findFirst().orElse(null);
+			UUID duoId = playerToDuo.get(member);
+			Duo duo = duoId == null ? null : duos.get(duoId);
 			if (duo == null || duo.remainingTicks() == 0) return Optional.empty();
 		}
 		return Optional.of(assignment);

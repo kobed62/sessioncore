@@ -98,10 +98,24 @@ class ClockRulesTest {
 		Transition zero = engine.apply(oneTick, new GameAction.AdvanceTick(Set.of(PLAYER_A)), DecisionContext.usingCurrentSettings(oneTick));
 		assertEquals(0, zero.state().duos().get(DUO_ID).remainingTicks());
 		assertTrue(zero.requiresCommit());
+		PlannedEffect.EliminationLightning lightning = assertInstanceOf(
+				PlannedEffect.EliminationLightning.class, zero.effects().getFirst());
+		assertEquals(PLAYER_A, lightning.playerId());
+		assertEquals(1, zero.effects().size());
 		GameState empty = zero.state();
 		Transition noOp = engine.apply(empty, new GameAction.AdvanceTick(Set.of(PLAYER_A)), DecisionContext.usingCurrentSettings(empty));
 		assertEquals(Transition.Outcome.NO_CHANGE, noOp.outcome());
 		assertEquals(empty, noOp.state());
+	}
+
+	@Test
+	void clockExpiryPlansOneStrikeForEachOnlineDuoMember() {
+		GameState oneTick = state(1, SETTINGS, SessionPhase.ACTIVE);
+		Transition zero = engine.apply(oneTick, new GameAction.AdvanceTick(Set.of(PLAYER_A, PLAYER_B)),
+				DecisionContext.usingCurrentSettings(oneTick));
+		assertEquals(Set.of(PLAYER_A, PLAYER_B), zero.effects().stream()
+				.map(PlannedEffect.EliminationLightning.class::cast)
+				.map(PlannedEffect.EliminationLightning::playerId).collect(java.util.stream.Collectors.toSet()));
 	}
 
 	private static GameState state(long balance, SessionSettings settings, SessionPhase phase) {

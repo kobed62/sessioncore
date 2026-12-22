@@ -156,12 +156,10 @@ final class TaskPresentationCoordinator {
 	}
 
 	private static TaskAssignment assignmentFor(UUID playerId, GameState state) {
-		for (Duo duo : state.duos().values()) {
-			if (!duo.playerA().equals(playerId) && !duo.playerB().equals(playerId)) continue;
-			TaskAssignment assignment = state.taskAssignmentsByDuo().get(duo.id());
-			return assignment != null && assignment.sessionNumber() == state.sessionNumber() ? assignment : null;
-		}
-		return null;
+		Duo duo = state.findDuoByPlayer(playerId).orElse(null);
+		if (duo == null) return null;
+		TaskAssignment assignment = state.taskAssignmentsByDuo().get(duo.id());
+		return assignment != null && assignment.sessionNumber() == state.sessionNumber() ? assignment : null;
 	}
 
 	private void assertServerThread() {

@@ -36,7 +36,7 @@ public final class FabricHooks {
 		ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> hooks.observeDeath(entity, source));
 		ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) -> hooks.captureHealthBeforeDamage(entity));
 		ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamage, damageTaken, blocked) ->
-				hooks.applyObservedHealthDamage(entity));
+				hooks.applyObservedHealthDamage(entity, source));
 		SharedHealingEvents.AFTER_HEAL.register(hooks::applyObservedHealing);
 		SharedFoodEvents.BEFORE_PLAYER_TICK.register(hooks::beforePlayerFoodTick);
 		SharedFoodEvents.AFTER_PLAYER_TICK.register(hooks::afterPlayerFoodTick);
@@ -113,9 +113,9 @@ public final class FabricHooks {
 		return true;
 	}
 
-	private void applyObservedHealthDamage(LivingEntity entity) {
+	private void applyObservedHealthDamage(LivingEntity entity, DamageSource source) {
 		if (entity instanceof ServerPlayer player && runtime != null && runtime.owns(player.level().getServer())) {
-			runtime.applyObservedHealthDamage(player);
+			runtime.applyObservedHealthDamage(player, source);
 		}
 	}
 

@@ -56,8 +56,11 @@ class DeathRulesTest {
 		Transition result = apply(state, death(state, ALICE, GameAction.DeathOrigin.NATURAL, Set.of(BOB)));
 		assertEquals(0, result.state().duos().get(DUO_ID).remainingTicks());
 		assertTrue(result.message().contains("10 -> 0 ticks"));
-		assertEquals(BOB, assertInstanceOf(PlannedEffect.ForcePartnerDeath.class,
-				result.effects().getFirst()).targetId());
+		assertTrue(result.effects().stream().anyMatch(PlannedEffect.EliminationLightning.class::isInstance));
+		PlannedEffect.ForcePartnerDeath deathEffect = result.effects().stream()
+				.filter(PlannedEffect.ForcePartnerDeath.class::isInstance)
+				.map(PlannedEffect.ForcePartnerDeath.class::cast).findFirst().orElseThrow();
+		assertEquals(BOB, deathEffect.targetId());
 	}
 
 	@Test
