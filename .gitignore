@@ -39,10 +39,6 @@ replay_*.log
 *.hprof
 *.jfr
 
-# docs
-
-docs/
-
 # logs
 
 *.log
